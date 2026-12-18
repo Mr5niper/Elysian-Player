@@ -129,8 +129,9 @@ unreachable.
   Add all to playlist always queues everything regardless of selection, so
   a partial selection never has to be cleared first just to grab the whole
   thing.
-* **Opening an album shows its cover next to the track list**, with the year,
-  track count and total time underneath. The cover comes from the first
+* **Opening an album shows its cover next to the track list**, with the
+  album's name, artist and year above the tracks and the track count and
+  total time below them. The cover comes from the first
   track in the album that actually carries one, so a compilation whose
   opening file happens to be untagged still gets its artwork from wherever it
   actually lives. All four tabs, and the background cover fill, start
@@ -138,6 +139,12 @@ unreachable.
   and stay warm across everything that can change them (a rescan, a folder
   removed, a tag edit). Whatever is actually on screen is still resolved
   first if it hasn't been already; everything else fills in behind it.
+* **The album's track list runs in two columns** when the window is wide
+  enough and the album has six or more tracks: down the left, then on
+  down the right. Each row is just number, title and length, with the
+  track's artist added in grey only when it differs from the album's (so
+  compilations still say who sings what). Multi-disc albums get a heading
+  per disc, each disc split on its own.
 * **Scanning a folder works one subfolder at a time**, and each one is
   written and made browsable the moment it finishes rather than all at once
   at the end. A rescan only re-reads a file if its modification time
