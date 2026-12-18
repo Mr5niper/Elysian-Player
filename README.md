@@ -1,6 +1,6 @@
 # Elysian Player
 
-<img width="2350" height="855" alt="image" src="https://github.com/user-attachments/assets/5ef3550e-96fa-4e70-90a6-4857554f2b02" />
+<img width="1744" height="1458" alt="image" src="https://github.com/user-attachments/assets/a9d32038-6bf3-4953-a393-67d5f7e434e8" />
 
 A music player for Windows. The interface is drawn with WebView2, which already
 ships with Windows, so the whole thing stays a single executable of about forty
@@ -61,7 +61,7 @@ megabytes. Audio runs on miniaudio.
 
 ### Library
 
-<img width="1734" height="1095" alt="image" src="https://github.com/user-attachments/assets/c1604c60-2172-4da0-b4e4-46c1669e77df" />
+<img width="2560" height="1600" alt="image" src="https://github.com/user-attachments/assets/71e5815f-eb48-4dd1-ae62-cc1ef5cab3cf" />
 
 
 A second way to get at your music, separate from the playlist. Point it at
