@@ -561,34 +561,57 @@ $("tracks").addEventListener("dragstart", (e) => {
   try { e.dataTransfer.setData("text/plain", String(draggingId)); } catch (_) {}
 });
 
+/* Where a row being dragged would land. Dropping on a row puts the dragged
+   track before it, which on its own leaves no way to reach the very end, so
+   the lower half of the last row, and the empty space below it, mean "after
+   the last row" instead. Returns { id, after, row } or null; row may be null
+   if the target row is not rendered. */
+function reorderTarget(e) {
+  if (!filtered.length) return null;
+  const lastId = filtered[filtered.length - 1].id;
+  const row = e.target.closest(".row");
+  if (row && Number(row.dataset.id) !== lastId) {
+    return { id: Number(row.dataset.id), after: false, row };
+  }
+  const box = $("tracks");
+  const y = e.clientY - box.getBoundingClientRect().top + box.scrollTop;
+  const lastTop = (filtered.length - 1) * ROW_H;
+  if (y >= lastTop + ROW_H / 2) {
+    return { id: lastId, after: true, row: rendered.get(lastId) || null };
+  }
+  return row ? { id: lastId, after: false, row } : null;
+}
+
+function clearReorderMark() {
+  $("sizer").querySelectorAll(".row.dragover, .row.dragover-after")
+    .forEach((el) => el.classList.remove("dragover", "dragover-after"));
+}
+
 $("tracks").addEventListener("dragover", (e) => {
   if (draggingId === null) return;
   e.preventDefault();
   e.stopPropagation();
-  const row = e.target.closest(".row");
-  const current = $("sizer").querySelector(".row.dragover");
-  if (current !== row) {
-    if (current) current.classList.remove("dragover");
-    if (row) row.classList.add("dragover");
-  }
+  const t = reorderTarget(e);
+  const cls = t && t.after ? "dragover-after" : "dragover";
+  if (t && t.row && t.row.classList.contains(cls)) return;
+  clearReorderMark();
+  if (t && t.row) t.row.classList.add(cls);
 });
 
 $("tracks").addEventListener("drop", (e) => {
   if (draggingId === null) return;
   e.preventDefault();
   e.stopPropagation();
-  const row = e.target.closest(".row");
-  const current = $("sizer").querySelector(".row.dragover");
-  if (current) current.classList.remove("dragover");
-  if (row) api().reorder(draggingId, Number(row.dataset.id));
+  const t = reorderTarget(e);
+  clearReorderMark();
+  if (t) api().reorder(draggingId, t.id, t.after);
   draggingId = null;
 });
 
 $("tracks").addEventListener("dragend", () => {
   draggingId = null;
   renderWindow(true);
-  const current = $("sizer").querySelector(".row.dragover");
-  if (current) current.classList.remove("dragover");
+  clearReorderMark();
 });
 
 /* ---------- dropping files from Explorer ----------
