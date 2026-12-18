@@ -60,7 +60,7 @@ def _index_path(theme_color: str | None = None) -> str:
     the original on every launch - cheap, and always exactly matches
     whatever Api.initial_theme_color() currently returns. Writing next
     to the original, rather than to some other directory, is what keeps
-    index.html's own relative references to style.css and app.js
+    index.html's own relative references to style.css and js/
     working unchanged.
     """
     original = _static_index_path()
@@ -205,7 +205,7 @@ def run() -> int:
         toggle a CSS class made the overlay strobe.
 
         On WebView2 the event arriving here is not pywebview's serialized
-        DragEvent: app.js stops the drop before pywebview's own listener and
+        DragEvent: js/dragdrop.js stops the drop before pywebview's own listener and
         posts only the file names (plus the File objects for the paths),
         because serializing the event copied the whole DOM and stalled drops
         for seconds while a track played. files[].name and

@@ -84,9 +84,8 @@ unreachable.
   first letter.** `The Beatles` sorts under T on its own, the same way most
   file browsers would; setting a Sort Artist of `Beatles, The` files it
   under B instead, without renaming anything you actually see. Album, Artist,
-  Album Artist and Title each have their own sort-name field - the same
-  Sort Name/Sort Artist/Sort Album/Sort Album Artist mechanism iTunes uses -
-  editable on their own Sorting tab in the tag editor, next to Album Art.
+  Album Artist and Title each have their own sort-name field, editable on
+  their own Sorting tab in the tag editor, next to Album Art.
   Leave it blank and a name still files sensibly on its own, exactly as
   above.
 * **Compilations get grouped, unrelated albums don't.** A track flagged as
@@ -345,6 +344,21 @@ been tested.
 
 Set `ELYSIAN_DEBUG=1` before running to open DevTools alongside the window.
 
+### Running the tests
+
+With the virtual environment set up as above, from the repo root:
+
+```sh
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t .
+```
+
+They use only the standard library's `unittest`, so there is nothing extra to
+install, and they take well under a second. They cover the playlist model and
+drag-to-reorder, and the tag writer: every editable field and cover art
+round-tripped through MP3, WAV, FLAC and OGG files the tests build themselves,
+the ID3 version rules, and the safety copy that undoes a failed write. Nothing
+touches your real library, settings or log.
+
 If you do not have 3.13.12, get it from
 [python.org](https://www.python.org/downloads/release/python-31312/) and enable
 the **py launcher** option during installation.
@@ -383,7 +397,8 @@ elysian/
   models/                  Track, Playlist
   playback/engine.py       miniaudio wrapper
   services/                tags, album art, waveform, library
-  web/                     index.html, style.css, app.js: the interface
+  web/                     index.html, style.css, js/: the interface
+tests/                     unit tests (see Running the tests)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the frontend and backend talk

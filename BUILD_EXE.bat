@@ -171,7 +171,7 @@ echo.
 ::    --add-data     icon.ico again, because resource_path() reads it at
 ::                   runtime for the window icon
 ::    --version-file Windows file-details metadata
-::    --add-data     elysian\web holds index.html, style.css and app.js. That
+::    --add-data     elysian\web holds index.html, style.css and js\. That
 ::                   is the entire interface; without it the window opens blank.
 ::    --collect-all  just_playback and miniaudio ship the miniaudio DLL, which
 ::                   is the audio backend. If this is missing, the app runs but

@@ -23,7 +23,7 @@ __pycache__/
 # saves are wherever they chose. index.boot.html is different: host.py
 # writes it fresh, on every launch, directly next to the real index.html
 # (see host._index_path), so that a relative reference from it to
-# style.css/app.js still resolves - a frozen build's copy lands in a
+# style.css and js/ still resolves - a frozen build's copy lands in a
 # PyInstaller extraction directory instead, never in the repo, but running
 # from source writes it right here.
 *.m3u
