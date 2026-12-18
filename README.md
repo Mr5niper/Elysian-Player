@@ -84,9 +84,8 @@ unreachable.
   first letter.** `The Beatles` sorts under T on its own, the same way most
   file browsers would; setting a Sort Artist of `Beatles, The` files it
   under B instead, without renaming anything you actually see. Album, Artist,
-  Album Artist and Title each have their own sort-name field - the same
-  Sort Name/Sort Artist/Sort Album/Sort Album Artist mechanism iTunes uses -
-  editable on their own Sorting tab in the tag editor, next to Album Art.
+  Album Artist and Title each have their own sort-name field, editable on
+  their own Sorting tab in the tag editor, next to Album Art.
   Leave it blank and a name still files sensibly on its own, exactly as
   above.
 * **Compilations get grouped, unrelated albums don't.** A track flagged as

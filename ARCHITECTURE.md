@@ -171,7 +171,7 @@ multi-value fields with "/" and rewrite dates nobody asked to change. Saving
 as v2.3 means calling mutagen's `update_to_v23()`, which deletes v2.4-only
 frames outright, including TSOA/TSOP/TSOT, the sort names the Sorting tab
 edits. `_save_id3` lifts those frames out before the conversion and puts them
-back after, the same way iTunes writes them into v2.3 tags.
+back after; other taggers write them into v2.3 tags the same way.
 
 `tests/test_tag_editor.py` covers both: every field and cover art round-trip
 on MP3, WAV, FLAC and OGG, the version rules, and a write that fails halfway

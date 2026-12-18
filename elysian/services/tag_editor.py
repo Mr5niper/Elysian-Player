@@ -105,8 +105,8 @@ def _check_readable(path) -> None:
 #: Frames that exist only in ID3v2.4 and that mutagen's update_to_v23()
 #: deletes outright rather than converting. Kept by lifting them out before
 #: the conversion and putting them back after. TSOA/TSOP/TSOT are the sort
-#: names the Sorting tab edits, and iTunes itself writes them into v2.3
-#: tags; dropping them would silently undo that tab.
+#: names the Sorting tab edits, and other taggers write them into v2.3
+#: tags too; dropping them would silently undo that tab.
 _V24_FRAMES_KEPT_IN_V23 = (
     "TSOA", "TSOP", "TSOT", "TSST", "TMOO", "TPRO", "TDEN", "TDRL",
     "TDTG", "RVA2", "EQU2", "ASPI", "SEEK", "SIGN",
