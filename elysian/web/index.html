@@ -17,7 +17,7 @@
 
    These color-derivation functions used to only exist in app.js, run
    well after the page had already painted with style.css's defaults.
-   Moved here, not duplicated, so applyTheme() in app.js (still used
+   Moved here, not duplicated, so applyTheme() in js/theme.js (still used
    for live edits in the color picker, and for the rare case where the
    backend's own value differs from what was injected below) calls the
    exact same code path a plain classic script shares this scope with
@@ -131,10 +131,10 @@ function deriveTheme(baseHex) {
 
 // Replaced with the actual saved color (a JSON string literal) or left
 // as null by host.py just before the window is created - see
-// host._index_path. Exposed on window for app.js to read once it loads,
+// host._index_path. Exposed on window for js/theme.js to read once it loads,
 // so its own first tick's theme check can recognise this already
 // matches and skip re-animating the canvas-only color state from
-// scratch (see themeHi/animHiRgb near the top of app.js).
+// scratch (see themeHi/animHiRgb near the top of js/theme.js).
 window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_THEME_COLOR*/;
 
 (function () {
@@ -272,9 +272,6 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
         <div id="libdetail" class="hidden">
           <div id="libcover">
             <div class="cover" id="libcover-art"></div>
-            <div class="ct" id="libcover-title"></div>
-            <div class="ca" id="libcover-artist"></div>
-            <div class="cs" id="libcover-sub"></div>
             <div id="libcover-actions"></div>
           </div>
           <div id="libtracks"></div>
@@ -413,9 +410,9 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
 
         <div id="tagmodal-sort-body">
           <p id="tagmodal-sort-note">
-            Overrides how this filters alphabetically, without changing what
-            is shown - the same mechanism iTunes calls Sort Name/Sort Artist/
-            Sort Album/Sort Album Artist. Leave blank to file normally.
+            Changes where this files alphabetically without changing what is
+            shown. For example, Beatles, The files The Beatles under B.
+            Leave blank to file normally.
           </p>
           <label>Sort Title
             <input id="tag-title-sort" type="text" spellcheck="false">
@@ -504,6 +501,23 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
     </div>
   </div>
 </div>
-<script src="app.js"></script>
+<!-- The frontend, in load order. Plain scripts, not modules: they share one
+     global scope exactly as when they were a single app.js, so a script can
+     use anything an earlier one declared. Code that runs immediately at load
+     may only call functions from its own file or an earlier one; anything
+     inside an event handler or callback can reach any of them. sync.js
+     starts the app, so it stays last. -->
+<script src="js/core.js"></script>
+<script src="js/playlist.js"></script>
+<script src="js/dragdrop.js"></script>
+<script src="js/controls.js"></script>
+<script src="js/library.js"></script>
+<script src="js/art-crop.js"></script>
+<script src="js/library-view.js"></script>
+<script src="js/theme.js"></script>
+<script src="js/visualizer.js"></script>
+<script src="js/melt.js"></script>
+<script src="js/library-resize.js"></script>
+<script src="js/sync.js"></script>
 </body>
 </html>
