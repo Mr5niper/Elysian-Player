@@ -344,6 +344,20 @@ set those flags) only when no native window handle is available, since
 that path gets the final size right but is not safe to call on every
 pointermove.
 
+Files dragged in from Explorer reach Python through pywebview's DOM drop
+event, which `host.py` subscribes to on `document` (that is the only way
+WebView2 hands over full paths). pywebview's own listener for that event
+serializes the whole `DragEvent` with `pywebview.stringify`, and since
+`currentTarget` is `document` that copied the entire DOM on every drop,
+synchronously, before the drop hint could clear; with a track playing it
+took seconds. So a capture-phase `drop` listener on `window` in `app.js`
+clears the hint, stops the event before it reaches `document`, and posts
+the two messages pywebview's path would have: `FilesDropped` with the
+`File` objects (WebView2 attaches the paths), then a
+`pywebviewEventHandler` call carrying only the file names. Python matches
+the names to the paths and calls `on_drop` unchanged. This depends on those
+two pywebview internals, so re-check it when upgrading pywebview.
+
 The Now Playing visualizer (`#visualizer` in `index.html`,
 `drawSpectrumBars`/`drawOscilloscope` in `app.js`) is a canvas positioned
 absolute/`inset:0` over `#nowplaying`, with a transparent background so

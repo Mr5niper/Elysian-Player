@@ -1013,8 +1013,17 @@ class Api:
         self._bump()
         self._set_status(f"Removed {len(ids)} track{'s' if len(ids) != 1 else ''}")
 
-    def _do_reorder(self, dragged_id: int, target_id: int) -> None:
-        self._playlist.move(int(dragged_id), int(target_id))
+    def _do_reorder(self, dragged_id: int, target_id: int,
+                    after: bool = False) -> None:
+        before_id = int(target_id)
+        if after:
+            # "After target" is "before whatever follows it" in the full
+            # playlist, or the end when target is last. Using the full list,
+            # not the filtered view, keeps a drop after the last visible row
+            # of a search from jumping past tracks the filter hides.
+            nxt = self._playlist.id_at(self._playlist.index_of(before_id) + 1)
+            before_id = None if nxt < 0 else nxt
+        self._playlist.move(int(dragged_id), before_id)
         self._play_context = {"source": "playlist", "kind": "", "title": ""}
         self._bump()
 
@@ -2448,8 +2457,9 @@ class Api:
     def remove(self, ids) -> None:
         self._post("remove", [int(i) for i in (ids or [])])
 
-    def reorder(self, dragged_id: int, target_id: int) -> None:
-        self._post("reorder", int(dragged_id), int(target_id))
+    def reorder(self, dragged_id: int, target_id: int,
+                after: bool = False) -> None:
+        self._post("reorder", int(dragged_id), int(target_id), bool(after))
 
     # ---- window --------------------------------------------------------
 

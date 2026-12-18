@@ -203,6 +203,13 @@ def run() -> int:
         Only the drop is handled here. Highlighting during the drag is done
         entirely in JavaScript. Routing every dragover across the bridge to
         toggle a CSS class made the overlay strobe.
+
+        On WebView2 the event arriving here is not pywebview's serialized
+        DragEvent: app.js stops the drop before pywebview's own listener and
+        posts only the file names (plus the File objects for the paths),
+        because serializing the event copied the whole DOM and stalled drops
+        for seconds while a track played. files[].name and
+        pywebviewFullPath are all this reads, and both are still there.
         """
         try:
             files = (event.get("dataTransfer") or {}).get("files") or []

@@ -274,6 +274,7 @@ html, body {
 .row.playing { background: var(--accent-wash); }
 .row.playing .r-title { color: var(--accent-hi); font-weight: 500; }
 .row.dragover { box-shadow: inset 0 2px 0 0 var(--accent-hi); }
+.row.dragover-after { box-shadow: inset 0 -2px 0 0 var(--accent-hi); }
 .r-num { color: var(--muted); font-size: 11px; text-align: center; }
 .r-title, .r-artist, .r-album {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

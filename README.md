@@ -6,7 +6,7 @@ A music player for Windows. The interface is drawn with WebView2, which already
 ships with Windows, so the whole thing stays a single executable of about forty
 megabytes. Audio runs on miniaudio.
 
-- **Version**: 2.6.2.0
+- **Version**: 2.6.3.0
 - **License**: MIT
 - **OS**: Windows 10 or 11 (WebView2 runtime required, see below)
 - **Python**: exactly **3.13.12**
@@ -41,7 +41,9 @@ megabytes. Audio runs on miniaudio.
 * Filter the playlist by title, artist, album or filename as you type. The
   playlist shows track number, title, artist, album and duration; the album
   column hides itself when the window is narrower than 820px.
-* Drag rows to reorder. Selection works as it does in Explorer: ctrl-click
+* Drag rows to reorder. A row dropped on another lands above it; drop it on
+  the lower half of the last row, or below it, to move it to the end.
+  Selection works as it does in Explorer: ctrl-click
   toggles one row, shift-click takes the whole run from the last row you
   clicked, and ctrl+shift-click adds that run to what is already selected.
 * Typing into any filter box never triggers a playback shortcut, even if the
