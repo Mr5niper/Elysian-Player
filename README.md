@@ -129,8 +129,9 @@ unreachable.
   Add all to playlist always queues everything regardless of selection, so
   a partial selection never has to be cleared first just to grab the whole
   thing.
-* **Opening an album shows its cover next to the track list**, with the year,
-  track count and total time underneath. The cover comes from the first
+* **Opening an album shows its cover next to the track list**, with the
+  album's name, artist and year above the tracks and the track count and
+  total time below them. The cover comes from the first
   track in the album that actually carries one, so a compilation whose
   opening file happens to be untagged still gets its artwork from wherever it
   actually lives. All four tabs, and the background cover fill, start

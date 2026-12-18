@@ -758,14 +758,8 @@ function renderLibCover() {
     art.innerHTML = url ? `<img src="${esc(url)}" alt="">` : DISC_ICON;
   }
 
-  const items = libDetail.items || [];
-  const seconds = items.reduce((sum, t) => sum + (t.duration || 0), 0);
-  const year = items.length ? (items[0].year || 0) : 0;
-  setText($("libcover-title"), "coverTitle", album);
-  setText($("libcover-artist"), "coverArtist", artist);
-  const bits = [fmtCount(items.length, "track", "tracks"), fmt(seconds)];
-  if (year) bits.unshift(String(year));
-  setText($("libcover-sub"), "coverSub", bits.join("   |   "));
+  // The album's name, artist and totals sit above its track list, not
+  // here; see renderAlbumTracks.
 
   // The grid asks for covers as cards scroll past, so an album opened
   // from a card already has one. Reached any other way it may not, and
@@ -811,7 +805,11 @@ function renderFolders() {
    The track's artist only appears when it differs from the album's, so a
    compilation shows who sings each song, greyed after the title, while an
    ordinary album doesn't repeat the band's name on every row. More than
-   one disc gets a heading per disc, each split on its own. */
+   one disc gets a heading per disc, each split on its own.
+
+   The album's name heads the list, large, with the year at the far right
+   of that line and the artist under it; the track count and running time
+   close the list underneath. The cover beside it carries no text. */
 const ALBUM_TWO_COLUMN_MIN = 6;
 
 function albumTrackRow(t, albumArtist) {
@@ -835,12 +833,23 @@ function renderAlbumTracks(box, items) {
     else discs.push({ disc, rows: [t] });
   }
   const headed = discs.length > 1;
-  box.innerHTML = discs.map(({ disc, rows }) => {
+  const year = items.length ? (items[0].year || 0) : 0;
+  const seconds = items.reduce((sum, t) => sum + (t.duration || 0), 0);
+  const top = `<div class="libalbumhead">
+      <div class="ah-line">
+        <div class="ah-title">${esc(libDetail.key || "")}</div>
+        ${year ? `<div class="ah-year">${year}</div>` : ""}
+      </div>
+      <div class="ah-artist">${esc(albumArtist)}</div>
+    </div>`;
+  const foot = `<div class="libalbumfoot">${
+    fmtCount(items.length, "track", "tracks")}, ${fmt(seconds)}</div>`;
+  box.innerHTML = top + discs.map(({ disc, rows }) => {
     const cols = rows.length >= ALBUM_TWO_COLUMN_MIN ? "libcols two" : "libcols";
     const head = headed ? `<div class="libdisc">Disc ${disc}</div>` : "";
     return head + `<div class="${cols}">`
       + rows.map((t) => albumTrackRow(t, albumArtist)).join("") + "</div>";
-  }).join("");
+  }).join("") + foot;
 }
 
 function renderLibTracks(items) {
