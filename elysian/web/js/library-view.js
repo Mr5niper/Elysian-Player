@@ -799,9 +799,60 @@ function renderFolders() {
   }).join("");
 }
 
+/* An album's own track list, in up to two columns: rows run down the
+   left column and continue at the top of the right one, each row
+   just number, title and length. Multicol does the flow and the even
+   split, so DOM order stays track order and shift-click ranges, playing
+   marks and selection all work unchanged. The column only splits when
+   there is room for two readable titles side by side (the 250px minimum
+   in style.css) and enough tracks for two columns to be worth it; short
+   albums and narrow windows keep one.
+
+   The track's artist only appears when it differs from the album's, so a
+   compilation shows who sings each song, greyed after the title, while an
+   ordinary album doesn't repeat the band's name on every row. More than
+   one disc gets a heading per disc, each split on its own. */
+const ALBUM_TWO_COLUMN_MIN = 6;
+
+function albumTrackRow(t, albumArtist) {
+  const artist = (t.artist || "").trim();
+  const own = artist && artist.toLowerCase() !== albumArtist.toLowerCase()
+    ? `<span class="by">${esc(artist)}</span>` : "";
+  return `<div class="librow" data-path="${esc(t.path)}" data-num="${t.track_number || ""}">
+      <div class="n">${t.track_number || ""}</div>
+      <div class="t">${esc(t.title)}${own}</div>
+      <div class="d">${fmt(t.duration || 0)}</div>
+    </div>`;
+}
+
+function renderAlbumTracks(box, items) {
+  const albumArtist = (libDetail.key2 || "").trim();
+  const discs = [];
+  for (const t of items) {
+    const disc = t.disc_number > 0 ? t.disc_number : 1;
+    const last = discs[discs.length - 1];
+    if (last && last.disc === disc) last.rows.push(t);
+    else discs.push({ disc, rows: [t] });
+  }
+  const headed = discs.length > 1;
+  box.innerHTML = discs.map(({ disc, rows }) => {
+    const cols = rows.length >= ALBUM_TWO_COLUMN_MIN ? "libcols two" : "libcols";
+    const head = headed ? `<div class="libdisc">Disc ${disc}</div>` : "";
+    return head + `<div class="${cols}">`
+      + rows.map((t) => albumTrackRow(t, albumArtist)).join("") + "</div>";
+  }).join("");
+}
+
 function renderLibTracks(items) {
   const box = $("libtracks");
   const kind = libDetail ? libDetail.kind : "";
+  box.classList.toggle("album", kind === "album");
+  if (kind === "album") {
+    renderAlbumTracks(box, items);
+    paintLibSelection();
+    rebuildLibRowIndex();
+    return;
+  }
   const grouped = kind === "artist" || kind === "genre";
   if (!grouped) {
     // Inside an album the cover pane already names it, so repeating it on

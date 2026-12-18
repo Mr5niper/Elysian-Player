@@ -943,6 +943,24 @@ body.resizing .lib-expand-connector {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+/* An album's own track list (renderAlbumTracks): up to two balanced
+   columns, filled top to bottom then left to right. `columns: 2 250px`
+   means at most two, each at least 250px wide, so a narrow pane falls back
+   to one on its own. Rows are only number, title and length. */
+#libtracks.album .libcols.two { columns: 2 250px; column-gap: 26px; }
+#libtracks.album .librow {
+  grid-template-columns: 28px minmax(0,1fr) 42px;
+  break-inside: avoid;
+}
+#libtracks.album .librow .by {
+  color: var(--muted); margin-left: 8px; font-size: 11.5px;
+}
+.libdisc {
+  padding: 12px 10px 4px; font-size: 11px; font-weight: 600;
+  color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase;
+}
+.libdisc:first-child { padding-top: 2px; }
+
 /* Album heading inside an artist's track list. */
 .libsection {
   display: flex; align-items: baseline; gap: 8px;
