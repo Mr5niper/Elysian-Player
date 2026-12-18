@@ -181,7 +181,7 @@ html, body {
      the parent - same place it always sat, just not the thing capping the
      container's size anymore. */
   flex: 1;
-  /* The whole area is double-click responsive now (see app.js), not just
+  /* The whole area is double-click responsive now (see js/melt.js), not just
      the art/wave content within it, so the pointer cursor should hint at
      that across the full box - not just wherever #art or #wave happen to
      sit inside it. */
@@ -256,7 +256,7 @@ html, body {
 .row {
   /* Only the visible window of rows exists in the DOM, positioned absolutely
      inside a spacer sized to the full list. Height must stay fixed and match
-     ROW_H in app.js. */
+     ROW_H in js/playlist.js. */
   position: absolute;
   left: 0; right: 0;
   height: 30px;

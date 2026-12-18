@@ -15,7 +15,7 @@ fake one entirely in JS/Python. Two approaches were tried before this one:
      distance from the cursor - the "window jumps off the mouse, then
      reattaches far away" bug.
   2. Deferring the real resize to pointerup only (still done today, see
-     win_resize_to in api.py, and SAFE_RESIZE in app.js). This fixed the
+     win_resize_to in api.py, and SAFE_RESIZE in what was then app.js). This fixed the
      jumping bug, since the real window is now only ever touched once per
      drag, but it also removed all live visual feedback: nothing on
      screen changes shape until the mouse is released.

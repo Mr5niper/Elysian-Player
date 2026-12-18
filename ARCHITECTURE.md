@@ -41,7 +41,7 @@ asking slows down. Returning to the window polls immediately rather than
 waiting out the interval, and a press or a drag pulls the rate back up so it
 cannot sit unconfirmed.
 
-Every user action goes through the `intent` object in `app.js`, so a keypress
+Every user action goes through the `intent` object in `js/controls.js`, so a keypress
 and a click produce the same local update before the command is posted. That
 update is held by `predict`/`settled` until the backend snapshot agrees, or
 for 1.5s, whichever comes first; without that hold a poll landing mid-flight
@@ -71,7 +71,7 @@ Artists, not Albums, no matter how long Albums was the last thing on screen
 before closing.
 
 Each of the four tabs remembers its own search separately
-(`libFilterByView` in `app.js`), and switching tabs sets the one shared
+(`libFilterByView` in `js/library-view.js`), and switching tabs sets the one shared
 filter box to show whichever search that tab has - empty if it has
 never had one - rather than leaving whatever the previous tab had typed
 sitting there. That sharing used to be the actual mechanism by which a
@@ -87,7 +87,7 @@ contaminated.
 
 Typing in the library filter clears the visible list immediately,
 before the debounced backend query fires (`applyLibraryFilter` in
-`app.js`), so the interface never sits on a stale result mid-keystroke.
+`js/library-view.js`), so the interface never sits on a stale result mid-keystroke.
 That debounce captures which tab a search belongs to at the moment it
 is typed, not only the search text itself - switching tabs before its
 120ms delay elapsed used to let it read the current tab fresh only when
@@ -141,6 +141,41 @@ anything audible, then the save flow reloads and resumes the original
 track at its saved position once the write finishes. Anything that
 touches playback state around a tag save should call `release_file()`,
 not `stop()`; `stop()` alone will silently leave the file locked.
+
+### How tags are written
+
+`services/tag_editor.py` is the only code that rewrites a user's file, and
+every write, text tags and cover art alike, goes through `_guarded()`. It
+copies the file to `~/.elysian_player/tag_backups/` first, runs the write,
+then re-opens the file with mutagen to confirm it still parses. If the write
+raises, or the result no longer parses, the copy is written back over the
+file with `shutil.copyfile` (contents only, so the file keeps its identity,
+permissions and creation time, and nothing holding it open is disturbed)
+and the edit is reported as failed. mutagen edits in place, and when a tag
+grows past its padding it shifts the file's entire audio data along to make
+room, so a full disk or a share dropping off the network mid-save is exactly
+what leaves a file that no longer plays. The copy is local, not next to the
+file, so it survives that network failure. It is deleted as soon as the write
+is confirmed; a file still in `tag_backups` is the untouched original of a
+write that could not be undone, named after the file it came from. If the
+copy cannot be made at all, the write goes ahead unguarded, exactly as it did
+before the copy existed, rather than refusing an edit that would most likely
+have worked.
+
+MP3 and WAV files keep the ID3 version they already have (`_keeps_v24` and
+`_save_id3`). mutagen saves v2.4 by default, so every edit used to quietly
+upgrade a v2.3 file, which Windows Explorer, older players and car stereos
+read poorly. A file with no ID3v2 tag yet gets v2.3, which everything reads.
+A file already on v2.4 stays there, because taking it down would join
+multi-value fields with "/" and rewrite dates nobody asked to change. Saving
+as v2.3 means calling mutagen's `update_to_v23()`, which deletes v2.4-only
+frames outright, including TSOA/TSOP/TSOT, the sort names the Sorting tab
+edits. `_save_id3` lifts those frames out before the conversion and puts them
+back after, the same way iTunes writes them into v2.3 tags.
+
+`tests/test_tag_editor.py` covers both: every field and cover art round-trip
+on MP3, WAV, FLAC and OGG, the version rules, and a write that fails halfway
+or leaves garbage coming back byte-for-byte as it was.
 
 ### Library pre-warming
 
@@ -318,7 +353,26 @@ add/remove, batch upserts, schema migrations) still holds the lock.
 
 ## Frontend implementation notes
 
-`ROW_H` in `app.js` and the `.row` height in `style.css` must stay equal, or
+The frontend's JavaScript is twelve files in `web/js/`, split by area from
+what used to be one 5,700-line `app.js`: `core.js` (shared state, helpers,
+view switching), `playlist.js`, `dragdrop.js`, `controls.js`, `library.js`
+(library state and the tag editor), `art-crop.js`, `library-view.js`,
+`theme.js`, `visualizer.js`, `melt.js`, `library-resize.js` and `sync.js`
+(polling and startup). They are plain `<script>` tags, not ES modules,
+listed in order at the bottom of `index.html`. Plain scripts share one
+global scope, so every function and top-level `let`/`const` in one file is
+visible to the others, exactly as when they were one file, and nothing
+needs importing or exporting. The one rule the split adds: code that runs
+immediately when a file loads (a top-level call, or passing a function by
+name to `addEventListener`) can only use what its own file or an earlier
+one declares, because function hoisting no longer reaches across files.
+Anything inside an event handler, timer or callback runs after every file
+has loaded and can use any of them. `sync.js` calls `boot()` as it loads,
+so it stays last. A new file goes in `index.html`'s list in the right
+place; `BUILD_EXE.bat` bundles the whole `web` folder, so it needs no
+change.
+
+`ROW_H` in `js/playlist.js` and the `.row` height in `style.css` must stay equal, or
 rows drift out of line with the scrollbar. Both are 30px. The library's own
 track lists are not virtualised the same way the playlist is, since a browse
 list is rarely more than a few thousand rows; if that ever needs to hold tens
@@ -327,7 +381,7 @@ the same treatment.
 
 The window is frameless (`frameless=True`), so it has no OS-drawn resize
 border; `#resize-top`/`#resize-right`/etc. in `index.html` are invisible
-strips along the edges and corners that `wireResizeHandle()` in `app.js`
+strips along the edges and corners that `wireResizeHandle()` in `js/controls.js`
 wires up by hand, calling `Api.win_resize_to()` on every `pointermove`
 (throttled to once per `requestAnimationFrame`) with the target width and
 height for whichever edge or corner is being dragged.
@@ -350,7 +404,7 @@ WebView2 hands over full paths). pywebview's own listener for that event
 serializes the whole `DragEvent` with `pywebview.stringify`, and since
 `currentTarget` is `document` that copied the entire DOM on every drop,
 synchronously, before the drop hint could clear; with a track playing it
-took seconds. So a capture-phase `drop` listener on `window` in `app.js`
+took seconds. So a capture-phase `drop` listener on `window` in `js/dragdrop.js`
 clears the hint, stops the event before it reaches `document`, and posts
 the two messages pywebview's path would have: `FilesDropped` with the
 `File` objects (WebView2 attaches the paths), then a
@@ -359,7 +413,7 @@ the names to the paths and calls `on_drop` unchanged. This depends on those
 two pywebview internals, so re-check it when upgrading pywebview.
 
 The Now Playing visualizer (`#visualizer` in `index.html`,
-`drawSpectrumBars`/`drawOscilloscope` in `app.js`) is a canvas positioned
+`drawSpectrumBars`/`drawOscilloscope` in `js/visualizer.js`) is a canvas positioned
 absolute/`inset:0` over `#nowplaying`, with a transparent background so
 only the bars or wave it actually draws are visible. `#artwrap` and
 `#wave` are hidden, not just covered, while it's active, since their own
@@ -370,7 +424,7 @@ the flex container to zero height, taking the absolutely-positioned
 canvas down with it.
 
 One base color, picked from a fully custom picker (`applyTheme()` in
-`app.js`, calling `deriveTheme()` / `deriveNeutrals()` in `index.html` - a
+`js/theme.js`, calling `deriveTheme()` / `deriveNeutrals()` in `index.html` - a
 saturation/value square, a hue strip, and hex/RGB fields, no OS dialog
 involved anywhere), drives the whole palette. The four accent shades
 (`--accent`, `--accent-hi`, `--accent-dim`, `--accent-wash`) scale the
@@ -388,10 +442,10 @@ fully desaturated pick (black, white, gray) would still come out tinted.
 
 `deriveTheme`/`deriveNeutrals` and their supporting color-math functions
 live in an early inline script in `index.html`'s `<head>`, not in
-`app.js` where the rest of the frontend's own logic lives - deliberately,
+`js/` where the rest of the frontend's own logic lives - deliberately,
 so they are available to run before anything in `<body>` paints, applying
 the saved color immediately rather than leaving `style.css`'s own
-hardcoded default on screen for an instant first. `app.js` still calls
+hardcoded default on screen for an instant first. `js/theme.js` still calls
 the same functions for the color picker's live preview and for applying
 a newly-picked color; a classic `<script>` tag shares one global scope
 with everything loaded after it, so this is the one definition, not a
@@ -399,7 +453,7 @@ second copy kept in sync by hand. The actual saved color reaches that
 early script baked directly into the page text, not fetched: `host.py`
 writes a fresh sibling copy of `index.html` on every launch
 (`index.boot.html`, next to the original so its relative references to
-`style.css`/`app.js` keep working) with a placeholder comment replaced by
+`style.css` and `js/` keep working) with a placeholder comment replaced by
 the real value, read via `Api.initial_theme_color()` before the window
 even exists - there is no bridge call that could beat first paint, since
 the entire point is running before the window, and so the bridge to
@@ -423,7 +477,7 @@ continuous fade rather than a series of snaps. Melt (`vizMode 5`) runs its
 own independent palette system entirely and reads none of this.
 
 The album art crop tool (`#artcropmodal` in `index.html`, the `artCrop*`
-functions in `app.js`) only ever exports the actual visible image
+functions in `js/art-crop.js`) only ever exports the actual visible image
 content, never the fixed-size square workspace it's composed in. Left at
 "fit" (the default), the visible content is the whole original image, so
 what gets saved is resized so its longer side is 500px, keeping whatever

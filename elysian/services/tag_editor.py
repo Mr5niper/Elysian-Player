@@ -16,11 +16,129 @@ out of date with the file it describes, and this is the one place already
 holding the file open to ask it directly.
 """
 import os
+import shutil
+import uuid
 
+from .. import config
 from ..logs import get as _get_logger
 from .scanner import _number, _total, EDITABLE_TRACK_FIELDS
 
 log = _get_logger("tag_editor")
+
+#: Where a file is copied just before its tags are rewritten, so a write
+#: that fails partway can be undone. mutagen edits files in place, and when
+#: a tag grows past the padding it shifts the whole file's audio data along
+#: to make room; a crash, a full disk or a share dropping off the network
+#: at that moment leaves a file that no longer plays. Local, not next to
+#: the file, so the copy survives exactly the network failure it guards
+#: against. Each copy is removed as soon as its write is confirmed; one
+#: still here afterwards is the untouched original of a write that could
+#: not be undone, and is named after the file it came from.
+BACKUP_DIR = config.APP_DATA_DIR / "tag_backups"
+
+
+def _guarded(path, write) -> None:
+    """Run write(path), undoing it if it fails or leaves the file unreadable.
+
+    The copy is a safety net, not a requirement: if it cannot be made (say
+    the local disk is full), the write still goes ahead exactly as it did
+    before this existed, rather than refusing an edit that would most
+    likely have worked.
+    """
+    backup = None
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        backup = BACKUP_DIR / f"{uuid.uuid4().hex[:8]}-{os.path.basename(path)}"
+        shutil.copy2(path, backup)
+    except Exception:
+        log.warning("could not back up %s before writing tags; writing "
+                    "without a safety copy", path, exc_info=True)
+        _discard(backup)
+        backup = None
+
+    try:
+        write(path)
+        _check_readable(path)
+    except Exception as exc:
+        if backup is None:
+            raise
+        try:
+            # copyfile, not a move or replace: it rewrites the contents in
+            # place, so the file keeps its own identity, permissions and
+            # creation time, and nothing that has it open is disturbed.
+            shutil.copyfile(backup, path)
+        except Exception:
+            log.error("could not restore %s after a failed tag write; the "
+                      "untouched original is kept at %s", path, backup,
+                      exc_info=True)
+            raise RuntimeError(f"{exc} (the original file is kept at "
+                               f"{backup})") from exc
+        log.warning("tag write to %s failed; restored the original", path)
+        _discard(backup)
+        raise
+    _discard(backup)
+
+
+def _discard(backup) -> None:
+    if backup is None:
+        return
+    try:
+        os.remove(backup)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        log.warning("could not remove tag backup %s", backup, exc_info=True)
+
+
+def _check_readable(path) -> None:
+    """Re-open the file after a save, so a write that "succeeded" but left
+    something mutagen can no longer parse counts as a failure and gets
+    rolled back, rather than turning up later as a track that won't load."""
+    from mutagen import File
+
+    if File(path) is None:
+        raise ValueError("file is unreadable after writing its tags")
+
+
+# ---- ID3 version ------------------------------------------------------
+
+#: Frames that exist only in ID3v2.4 and that mutagen's update_to_v23()
+#: deletes outright rather than converting. Kept by lifting them out before
+#: the conversion and putting them back after. TSOA/TSOP/TSOT are the sort
+#: names the Sorting tab edits, and iTunes itself writes them into v2.3
+#: tags; dropping them would silently undo that tab.
+_V24_FRAMES_KEPT_IN_V23 = (
+    "TSOA", "TSOP", "TSOT", "TSST", "TMOO", "TPRO", "TDEN", "TDRL",
+    "TDTG", "RVA2", "EQU2", "ASPI", "SEEK", "SIGN",
+)
+
+
+def _keeps_v24(tags_existed: bool, tags) -> bool:
+    """Whether to save these ID3 tags as v2.4.
+
+    A file keeps the ID3 version it already has. A v2.3 file used to come
+    back from any edit as v2.4 (mutagen's default), which Windows Explorer,
+    older players and car stereos read poorly or not at all. A file with no
+    ID3v2 tag yet gets v2.3, which everything reads. A file already on v2.4
+    stays there: taking it down to v2.3 would join multi-value fields with
+    "/" and rewrite dates, changing tags nobody asked to change.
+    """
+    if not tags_existed:
+        return False
+    return tuple(getattr(tags, "version", (2, 3, 0)))[:2] >= (2, 4)
+
+
+def _save_id3(audio, keep_v24: bool) -> None:
+    if keep_v24:
+        audio.save(v2_version=4)
+        return
+    tags = audio.tags
+    kept = [frame for key in _V24_FRAMES_KEPT_IN_V23
+            for frame in tags.getall(key)]
+    tags.update_to_v23()
+    for frame in kept:
+        tags.add(frame)
+    audio.save(v2_version=3)
 
 #: FLAC and OggVorbis/Opus both expose their tags as a plain dict of string
 #: lists (Vorbis comments), so one function covers both. Everything else
@@ -80,11 +198,11 @@ def write_many(paths, changes) -> dict:
 def _write_one(path, changes) -> None:
     ext = os.path.splitext(path)[1].lower()
     if ext in _VORBIS_EXTS:
-        _write_vorbis(path, changes)
+        _guarded(path, lambda p: _write_vorbis(p, changes))
     elif ext == ".wav":
-        _write_wav(path, changes)
+        _guarded(path, lambda p: _write_wav(p, changes))
     else:
-        _write_id3_file(path, changes)
+        _guarded(path, lambda p: _write_id3_file(p, changes))
 
 
 # ---- ID3: mp3 and wav -----------------------------------------------
@@ -149,20 +267,24 @@ def _write_id3_file(path, changes) -> None:
     from mutagen.mp3 import MP3
 
     audio = MP3(path)
-    if audio.tags is None:
+    existed = audio.tags is not None
+    if not existed:
         audio.add_tags()
+    keep_v24 = _keeps_v24(existed, audio.tags)
     _apply_id3(audio.tags, changes)
-    audio.save()
+    _save_id3(audio, keep_v24)
 
 
 def _write_wav(path, changes) -> None:
     from mutagen.wave import WAVE
 
     audio = WAVE(path)
-    if audio.tags is None:
+    existed = audio.tags is not None
+    if not existed:
         audio.add_tags()
+    keep_v24 = _keeps_v24(existed, audio.tags)
     _apply_id3(audio.tags, changes)
-    audio.save()
+    _save_id3(audio, keep_v24)
 
 
 # ---- Vorbis comments: flac, ogg, opus --------------------------------
@@ -258,11 +380,11 @@ def write_art_many(paths, jpeg_bytes) -> dict:
 def _write_art_one(path, jpeg_bytes) -> None:
     ext = os.path.splitext(path)[1].lower()
     if ext in _FLAC_EXTS:
-        _write_art_flac(path, jpeg_bytes)
+        _guarded(path, lambda p: _write_art_flac(p, jpeg_bytes))
     elif ext in _OGG_EXTS:
-        _write_art_ogg(path, jpeg_bytes)
+        _guarded(path, lambda p: _write_art_ogg(p, jpeg_bytes))
     else:
-        _write_art_id3(path, jpeg_bytes)
+        _guarded(path, lambda p: _write_art_id3(p, jpeg_bytes))
 
 
 def _write_art_id3(path, jpeg_bytes) -> None:
@@ -277,15 +399,17 @@ def _write_art_id3(path, jpeg_bytes) -> None:
         from mutagen.mp3 import MP3
 
         audio = MP3(path)
-    if audio.tags is None:
+    existed = audio.tags is not None
+    if not existed:
         audio.add_tags()
+    keep_v24 = _keeps_v24(existed, audio.tags)
     # Cleared first: leaving a stale APIC alongside a new one means some
     # readers show the old cover, others the new one, depending on which
     # frame they pick.
     audio.tags.delall("APIC")
     audio.tags.add(APIC(encoding=3, mime="image/jpeg", type=3,
                         desc="Cover", data=jpeg_bytes))
-    audio.save()
+    _save_id3(audio, keep_v24)
 
 
 def _write_art_flac(path, jpeg_bytes) -> None:
