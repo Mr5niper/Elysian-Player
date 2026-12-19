@@ -6,7 +6,7 @@ A music player for Windows. The interface is drawn with WebView2, which already
 ships with Windows, so the whole thing stays a single executable of about forty
 megabytes. Audio runs on miniaudio.
 
-- **Version**: 2.6.3.0
+- **Version**: 2.6.4.0
 - **License**: MIT
 - **OS**: Windows 10 or 11 (WebView2 runtime required, see below)
 - **Python**: exactly **3.13.12**
@@ -211,7 +211,7 @@ Double-click the cover or the waveform to swap the whole row into a live visuali
   <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/2e5b2d17-bf8a-4fc6-a3d6-025f6b25557c" />
 
   <br>
-* **Melt** continuously resamples its own previous frame through a shifting coordinate warp, so whatever's drawn into it keeps getting dragged, spiraled or rippled by the frame before it - the technique behind Sonique's classic "Smear" visualizer, reimplemented from scratch rather than ported. Its color palette, particle shapes, and waveform paths each hold for a while on their own independent timer, then crossfade to a new one. It runs on the graphics card at close to the window's own resolution and up to 60 frames a second, with ten warp styles, seven palettes and a dozen shapes; trails fade out cleanly rather than leaving stuck colors behind. Without WebGL it falls back to the original low-resolution version.
+* **Melt** builds each frame by warping the one before it, so anything drawn into it gets dragged, spun or rippled into melting trails. It runs on the graphics card at close to the window's own resolution and up to 60 frames a second, with ten warp styles, seven palettes, eight waveform paths and eight shape sets, including polygons and stars that fly out from the middle. Each of those holds for a while on its own timer, then crossfades to the next. They come up in shuffled rounds, so every look gets a turn before any repeats, and the spinning warps are spread out between the calm ones. Movement follows the song's tempo: fast songs move faster and slow songs float, without jumping on every beat. Lines and shapes still react to the music directly. Without WebGL it falls back to a low-resolution version.
 
   <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/1979e2ad-4f76-4f58-9274-73b52d357eb6" />
 
