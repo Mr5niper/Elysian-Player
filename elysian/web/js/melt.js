@@ -80,6 +80,38 @@ const MELT_W = 384, MELT_H = 216;
    relative to a 30fps frame, so the GPU path's 60fps runs at the same
    pace rather than twice as fast. */
 let meltStepNow = 1;
+/* Movement runs at the song's tempo, not its peaks. meltMoveStep is
+   meltStepNow scaled by how fast the music is, and meltMoveClock is a
+   clock that runs at that same speed. Everything that travels, turns or
+   drifts (the warps, rotating rings, cubes, fireflies, sparks) uses
+   these; things that dance to the music (shapes reaching out, waveform
+   lines, brightness) still react to it directly. */
+let meltMoveStep = 1;
+let meltMoveClock = 0;
+let meltTempo = 0.3;        // 0 = slow song .. 1 = fast song, eased
+let meltTempoAvg = 0, meltTempoBeats = 2, meltTempoSince = 1;
+
+/* Updates meltTempo and the movement step from this frame's spectrum.
+   Bass hits (no closer than 0.2 s apart) go into a tally that forgets
+   over about four seconds, giving hits per second; that eases over about
+   two seconds, so a fast song speeds everything up and a slow one lets
+   it float, and no single peak shows. Movement runs from half speed
+   (slow or quiet) to one and a half times (fast). */
+function meltUpdateTempo(bars) {
+  const step = meltStepNow;
+  const bass = bars.length ? _bandAvg(bars, 0, 4) : 0;
+  meltTempoSince += step / 30;
+  if (bass > meltTempoAvg + 0.05 && meltTempoSince > 0.2) {
+    meltTempoBeats += 1;
+    meltTempoSince = 0;
+  }
+  meltTempoAvg = meltTempoAvg * 0.85 + bass * 0.15;
+  meltTempoBeats *= Math.exp(-step / (4 * 30));
+  const pace = Math.min(1, meltTempoBeats / 4 / 3.5);   // 0..3.5 hits a second
+  meltTempo += (pace - meltTempo) * (1 - Math.exp(-step / (2 * 30)));
+  meltMoveStep = step * (0.5 + meltTempo);
+  meltMoveClock += meltMoveStep / 30;
+}
 /* Where the waveform/particle scripts draw. Set by whichever path is
    drawing (see meltSetTarget): the CPU path draws palette colors into its
    low-res buffer, the GPU path draws brightness into a full-size overlay. */
@@ -185,21 +217,59 @@ function meltMakeScheduler(count, holdBase, fadeBase) {
     holdUntil: meltClock + meltJitter(Math.min(holdBase, 4)),
     fadeUntil: -1,
     fadeDuration: fadeBase,
+    bag: [],                // what is still to come this round
+    spinny: null,           // optional: which picks count as spinning
   };
 }
 
-/* Advances one scheduler by one frame's worth of meltClock. Does not know
-   or care what `a`/`b` mean to the caller - swapping in a newly-picked
-   preset's own per-instance state (if it has any) is the caller's job,
-   done by comparing `b` before and after this call (see
-   meltTickAllSchedulers below). */
+/* The next pick. A pure random pick kept landing on the same few looks;
+   now every one gets a turn, in shuffled order, before any repeats.
+
+   If the scheduler has a `spinny` set (the GPU warps, where six of the
+   ten styles spin), a round plays every calm style but only one fewer
+   spinning style than calm ones, each spinning one between two calm
+   ones, so a spinning warp is on screen well under half the time and
+   never twice in a row. The spinning styles take turns from a queue of
+   their own, so each still comes up every round or two. */
+function _meltShuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function meltNextPick(sched) {
+  if (!sched.bag.length) {
+    const rest = [];
+    for (let i = 0; i < sched.count; i++) if (i !== sched.a) rest.push(i);
+    if (!sched.spinny) {
+      sched.bag = _meltShuffle(rest);
+    } else {
+      const calm = _meltShuffle(rest.filter((m) => !sched.spinny.has(m)));
+      const want = Math.max(1, calm.length - 1);
+      const spin = [];
+      if (!sched.spinQueue) sched.spinQueue = [];
+      while (spin.length < want) {
+        if (!sched.spinQueue.length) sched.spinQueue = _meltShuffle([...sched.spinny]);
+        const m = sched.spinQueue.shift();
+        if (m !== sched.a && !spin.includes(m)) spin.push(m);
+      }
+      // Calm, spin, calm, spin ... calm.
+      for (let i = 0; i < calm.length; i++) {
+        sched.bag.push(calm[i]);
+        if (i < spin.length) sched.bag.push(spin[i]);
+      }
+    }
+  }
+  return sched.bag.shift();
+}
+
 function meltTickScheduler(sched) {
   if (sched.count <= 1) return; // nothing else to rotate to
   if (sched.b === -1) {
     if (meltClock < sched.holdUntil) return;
-    let next = sched.a;
-    while (next === sched.a) next = Math.floor(Math.random() * sched.count);
-    sched.b = next;
+    sched.b = meltNextPick(sched);
     sched.fadeDuration = meltJitter(sched.fadeBase);
     sched.fadeUntil = meltClock + sched.fadeDuration;
     sched.blend = 0;
@@ -474,6 +544,8 @@ function meltInit() {
   meltMovemapSched = meltMakeScheduler(
     meltGL ? MELT_GL_MOVEMAP_COUNT : MELT_MOVEMAPS.length,
     MELT_HOLD_FADE.movemap.hold, MELT_HOLD_FADE.movemap.fade);
+  // Spiral, inward spiral, vortex, twin vortices, breathing turn, zoom.
+  if (meltGL) meltMovemapSched.spinny = new Set([0, 1, 2, 7, 8, 9]);
   meltColormapSched = meltMakeScheduler(
     meltGL ? MELT_GL_COLORMAPS.length : MELT_COLORMAPS.length,
     MELT_HOLD_FADE.colormap.hold, MELT_HOLD_FADE.colormap.fade);
@@ -492,7 +564,11 @@ function meltInit() {
   meltParticleStateA = MELT_PARTICLES[meltParticleSched.a].init();
   meltParticleStateB = null;
 
-  meltBuildPalette();
+  // Only the CPU path uses this palette. On the GPU path the colormap
+  // pick indexes the GPU's longer list, which overran this one and threw
+  // here, so Melt had to retry its start; the GPU builds its own palette
+  // every frame (meltGLBuildPalette).
+  if (!meltGL) meltBuildPalette();
   meltInited = true;
 }
 
@@ -597,6 +673,16 @@ function _meltE(bars, t) {
    at the left, top and bottom halves the same, and the start and end of
    the turn meet on matching bars. The top quarter of the bars is left
    out for the same reason. */
+/* _meltE for the ring shapes (the bass burst outline, the ring of dots
+   and the spokes), walking the spectrum once around the circle so the
+   shape stays lopsided and changes all the time. `start` (0..1, picked
+   at random each time the shape comes up) is where around the circle the
+   walk begins, and the top quarter of the bars, which hardly move, is
+   left out so no part of the ring sits still. */
+function _meltRingWalk(bars, t, start) {
+  return _meltE(bars, ((t + start) % 1) * 0.75);
+}
+
 function _meltRingE(bars, t) {
   return _meltE(bars, (1 - Math.abs(2 * t - 1)) * 0.75);
 }
@@ -648,7 +734,7 @@ const MELT_WAVEFORMS = [
         ],
       };
     },
-    newline(state) { state.angle += 0.01 * meltStepNow; },
+    newline(state) { state.angle += 0.01 * meltMoveStep; },
     step(state, t, i, wave) {
       const theta = t * Math.PI * 2;
       const w = _sampleArray(wave, t);
@@ -671,11 +757,14 @@ const MELT_WAVEFORMS = [
     numPaths: 1,
     steps: 32,
     init() {
-      return { points: [Array.from({ length: 32 }, () => ({ x: 0, y: 0, fade: 0 }))] };
+      return {
+        start: Math.random(),
+        points: [Array.from({ length: 32 }, () => ({ x: 0, y: 0, fade: 0 }))],
+      };
     },
     newline() {},
     step(state, t, i, wave, bars) {
-      const e = _meltRingE(bars, t);
+      const e = _meltRingWalk(bars, t, state.start);
       const theta = t * Math.PI * 2;
       const r = 0.3 + e * 0.45;
       const p = state.points[0][i];
@@ -705,7 +794,7 @@ const MELT_WAVEFORMS = [
     numPaths: 1,
     steps: 64,
     init() { return { angle: Math.random() * 6.28, points: [_meltPoints(64)] }; },
-    newline(state) { state.angle += 0.008 * meltStepNow; },
+    newline(state) { state.angle += 0.008 * meltMoveStep; },
     step(state, t, i, wave) {
       const n = wave.length || 1;
       const a = wave[i % n] || 0, b = wave[(i + 16) % n] || 0;
@@ -722,7 +811,7 @@ const MELT_WAVEFORMS = [
     init() {
       return { angle: 0, dir: Math.random() < 0.5 ? -1 : 1, points: [_meltPoints(96)] };
     },
-    newline(state) { state.angle += 0.02 * state.dir * meltStepNow; },
+    newline(state) { state.angle += 0.02 * state.dir * meltMoveStep; },
     step(state, t, i, wave) {
       const w = _sampleArray(wave, t);
       const theta = t * Math.PI * 4 + state.angle;
@@ -737,7 +826,7 @@ const MELT_WAVEFORMS = [
     numPaths: 1,
     steps: 64,
     init() { return { angle: Math.random() * 6.28, points: [_meltPoints(64)] }; },
-    newline(state) { state.angle += 0.006 * meltStepNow; },
+    newline(state) { state.angle += 0.006 * meltMoveStep; },
     step(state, t, i, wave) {
       const w = _sampleArray(wave, t);
       const x = (t * 2 - 1) * 0.9, y = w * 0.35;
@@ -859,6 +948,54 @@ function _melt3DProject(x, y, z, yaw, pitch) {
   return { x: x1 * p, y: y2 * p, p };
 }
 
+/* ---------- Shapes for the fly-through particle script ---------- */
+const MELT_FLY_LAYERS = 3;    // shapes on screen at once
+const MELT_FLY_START = 0.04;  // size a new shape starts at
+const MELT_FLY_END = 1.6;     // about where it leaves the screen
+const MELT_FLY_BENDS = 4;     // pieces each edge is bent into
+
+function _meltGcd(a, b) { return b ? _meltGcd(b, a % b) : a; }
+
+/* A new random shape starting at the given size: an n-gon (k = 1) or a {n/k}
+   star, flat or as a prism, with random spin and tumble. At most 12
+   corners, so at most 36 edges (two rings and the struts between). */
+function _meltFlyShape(scale) {
+  const n = 3 + Math.floor(Math.random() * 10);          // 3..12 corners
+  const ks = [1];
+  for (let k = 2; k * 2 < n; k++) if (_meltGcd(n, k) === 1) ks.push(k);
+  // About half the time a star, when this n has one.
+  const k = ks.length > 1 && Math.random() < 0.5
+    ? ks[1 + Math.floor(Math.random() * (ks.length - 1))] : 1;
+  const prism = Math.random() < 0.5;
+  const depth = prism ? 0.25 + Math.random() * 0.35 : 0;
+  const rings = prism ? [depth, -depth] : [0];
+  const verts = [], edges = [];
+  const turn = Math.random() * Math.PI * 2;
+  rings.forEach((zr, r) => {
+    for (let i = 0; i < n; i++) {
+      const a = turn + (i / n) * Math.PI * 2;
+      verts.push([Math.cos(a), Math.sin(a), zr]);
+      edges.push([r * n + i, r * n + (i + k) % n]);
+    }
+  });
+  if (prism) for (let i = 0; i < n; i++) edges.push([i, n + i]);
+  const dir = () => (Math.random() < 0.5 ? -1 : 1);
+  // The shape rocks back and forth rather than rolling over, so it keeps
+  // facing the viewer: a flat shape turned edge-on is just a line. Prisms
+  // rock further, to show their depth.
+  const tumble = 0.01 + Math.random() * 0.02;
+  return {
+    scale, n, verts, edges, proj: new Float32Array(verts.length * 2),
+    push: new Float32Array(verts.length),
+    bend: new Float32Array(edges.length * MELT_FLY_BENDS),
+    yawPh: Math.random() * 6.28, pitchPh: Math.random() * 6.28, spin: 0,
+    tilt: prism ? 0.6 + Math.random() * 0.4 : 0.3 + Math.random() * 0.3,
+    yawSpeed: dir() * tumble,
+    pitchSpeed: dir() * tumble * (0.6 + Math.random() * 0.8),
+    spinSpeed: dir() * (0.005 + Math.random() * 0.02),
+  };
+}
+
 /* Each script preallocates one reusable output object in init(), and
    particle() mutates it in place and returns it, rather than allocating a
    fresh object literal on every one of state.count calls, every frame
@@ -872,13 +1009,16 @@ const MELT_PARTICLES = [
   // own energy, so the whole ring reads as the spectrum bent into a loop.
   {
     init() {
-      return { count: 24, out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0, style: 1, fade: 0 } };
+      return {
+        count: 24, start: Math.random(),
+        out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0, style: 1, fade: 0 },
+      };
     },
     newframe() {},
     particle(state, i, wave, bars) {
       const t = i / state.count;
       const theta = t * Math.PI * 2;
-      const e = _meltRingE(bars, t);
+      const e = _meltRingWalk(bars, t, state.start);
       const r = 0.4 + e * 0.35;
       const o = state.out;
       o.x = Math.cos(theta) * r; o.y = Math.sin(theta) * r;
@@ -919,8 +1059,8 @@ const MELT_PARTICLES = [
     },
     newframe(state, wave, bars) {
       const mid = _bandAvg(bars, 6, 20);
-      state.yaw += state.yawSpeed * meltStepNow;
-      state.pitch += state.pitchSpeed * meltStepNow;
+      state.yaw += state.yawSpeed * meltMoveStep;
+      state.pitch += state.pitchSpeed * meltMoveStep;
       state.scale = 0.28 + mid * 0.15;
     },
     particle(state, i) {
@@ -959,8 +1099,8 @@ const MELT_PARTICLES = [
     },
     newframe(state, wave, bars) {
       const mid = _bandAvg(bars, 6, 20);
-      state.yaw += state.yawSpeed * meltStepNow;
-      state.pitch += state.pitchSpeed * meltStepNow;
+      state.yaw += state.yawSpeed * meltMoveStep;
+      state.pitch += state.pitchSpeed * meltMoveStep;
       state.scale = 0.28 + mid * 0.15;
     },
     particle(state, i) {
@@ -978,13 +1118,16 @@ const MELT_PARTICLES = [
   // a little way out so the very middle stays clear.
   {
     init() {
-      return { count: 32, out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.008, style: 2, fade: 0 } };
+      return {
+        count: 32, start: Math.random(),
+        out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.008, style: 2, fade: 0 },
+      };
     },
     newframe() {},
     particle(state, i, wave, bars) {
       const t = i / state.count;
       const theta = t * Math.PI * 2;
-      const e = _meltRingE(bars, t);
+      const e = _meltRingWalk(bars, t, state.start);
       const rInner = 0.2, rOuter = 0.2 + e * 0.4;
       const o = state.out;
       o.x = Math.cos(theta) * rInner; o.y = Math.sin(theta) * rInner;
@@ -1011,7 +1154,7 @@ const MELT_PARTICLES = [
       };
     },
     newframe(state, wave, bars) {
-      state.time += 0.033 * meltStepNow;
+      state.time += 0.033 * meltMoveStep;
       state.glow = _meltE(bars, 0.05);
     },
     particle(state, i) {
@@ -1023,29 +1166,121 @@ const MELT_PARTICLES = [
       return o;
     },
   },
-  // A spinning star outline ({5/2}, {7/2}, {6/2} or {8/3}), its size
-  // breathing with the mids.
+  // Shapes flying out of the middle: a few at a time, each born small in
+  // the centre and growing until it passes the edges of the screen, when a
+  // new one starts small again. Each new shape is picked at random - a
+  // plain polygon (triangle up to dodecagon) or a star - and is either
+  // flat or a 3D prism, with its own spin and tumble.
+  //
+  // The growth is a steady rate of zoom (the size multiplies by the same
+  // amount each moment), so it glides rather than crawling and then
+  // rushing at the end. The music drives that rate, eased so the speed
+  // swells and settles rather than jumping. Each corner is pushed out by
+  // its own part of the spectrum and every edge bends with the waveform,
+  // so the outline itself moves with the sound; a bass hit makes the
+  // shapes swell for a moment.
+  //
+  // Stars only use {n/k} with n and k sharing no factor, so each is one
+  // continuous line. That rules out the compound stars, the six-point
+  // {6/2} (the Star of David) among them; a plain hexagon is still fine.
   {
     init() {
-      const n = 5 + Math.floor(Math.random() * 4);
-      return {
-        count: n, n, k: n === 8 ? 3 : 2, angle: Math.random() * 6.28, r: 0.4,
-        spin: (Math.random() < 0.5 ? -1 : 1) * (0.01 + Math.random() * 0.015),
-        out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.006, style: 2, fade: 0.2 },
-      };
+      const layers = [];
+      for (let l = 0; l < MELT_FLY_LAYERS; l++) {
+        // Spread evenly over the trip, measured in zoom.
+        const along = (l + 0.5) / MELT_FLY_LAYERS;
+        layers.push(_meltFlyShape(MELT_FLY_START * Math.pow(MELT_FLY_END / MELT_FLY_START, along)));
+      }
+      const segs = [];
+      for (let i = 0; i < MELT_FLY_LAYERS * 36 * MELT_FLY_BENDS; i++) {
+        segs.push({ x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.006, style: 2, fade: 0 });
+      }
+      return { count: 0, layers, segs, avg: 0, rate: 0.012, turn: 1, beats: 2, since: 1 };
     },
     newframe(state, wave, bars) {
-      state.angle += state.spin * meltStepNow;
-      const mid = Math.max(0, (_bandAvg(bars, 6, 20) - 0.35) / 0.65);
-      state.r = 0.38 + mid * 0.3;
+      const step = meltStepNow;
+      const bass = _bandAvg(bars, 0, 4);
+      const mid = Math.max(0, Math.min(1, (_bandAvg(bars, 6, 20) - 0.35) / 0.65));
+
+      // Movement follows the pace of the song, not its peaks: bass hits
+      // are counted (no closer than 0.2 s apart) into a tally that
+      // forgets over about four seconds, which gives hits per second.
+      // Fast music flies and turns faster, slow music floats, and the
+      // speed eases over a couple of seconds, so no single hit shows.
+      state.since += step / 30;
+      if (bass > state.avg + 0.05 && state.since > 0.2) {
+        state.beats += 1;
+        state.since = 0;
+      }
+      state.avg = state.avg * 0.85 + bass * 0.15;
+      state.beats *= Math.exp(-step / (4 * 30));
+      const pace = Math.min(1, state.beats / 4 / 3.5);   // 0..3.5 hits a second
+      const paceEase = 1 - Math.exp(-step / (2 * 30));
+      state.rate += ((0.006 + pace * 0.03) - state.rate) * paceEase;
+      state.turn += ((0.4 + pace * 1.6) - state.turn) * paceEase;
+      const grow = Math.exp(state.rate * step);
+      const edge = Math.max(meltSpan, 0.6) * 1.5 + 0.3;
+
+      const wn = wave.length;
+      const bend = 0.05 + mid * 0.05;
+      // How far the bends and corners move toward their new value each
+      // step: the raw wave changes completely every frame, so following
+      // it directly flickers.
+      const ease = Math.min(1, 0.25 * step);
+      let n = 0;
+      for (let l = 0; l < state.layers.length; l++) {
+        let sh = state.layers[l];
+        sh.scale *= grow;
+        if (sh.scale > edge) sh = state.layers[l] = _meltFlyShape(MELT_FLY_START);
+        sh.yawPh += sh.yawSpeed * state.turn * step;
+        sh.pitchPh += sh.pitchSpeed * state.turn * step;
+        sh.spin += sh.spinSpeed * state.turn * step;
+        const yaw = Math.sin(sh.yawPh) * sh.tilt, pitch = Math.sin(sh.pitchPh) * sh.tilt;
+
+        const scale = sh.scale;
+        // Fade in from the centre, full brightness about half way out.
+        const along = Math.log(sh.scale / MELT_FLY_START) / Math.log(MELT_FLY_END / MELT_FLY_START);
+        const fade = Math.max(0.05, Math.min(0.95, 1 - along * 1.8));
+        const size = Math.min(0.007, 0.003 + scale * 0.003);
+        const c = Math.cos(sh.spin), sn = Math.sin(sh.spin);
+        const nc = sh.n, pts = sh.proj;
+        for (let v = 0; v < sh.verts.length; v++) {
+          const [x0, y0, z0] = sh.verts[v];
+          // Each corner reaches out with its own slice of the spectrum.
+          sh.push[v] += (_meltRingE(bars, (v % nc) / nc) - sh.push[v]) * ease;
+          const push = 1 + sh.push[v] * 0.35;
+          const x1 = x0 * push, y1 = y0 * push;
+          const pr = _melt3DProject(x1 * c - y1 * sn, x1 * sn + y1 * c, z0, yaw, pitch);
+          pts[v * 2] = pr.x * scale; pts[v * 2 + 1] = pr.y * scale;
+        }
+        for (let e = 0; e < sh.edges.length; e++) {
+          const [va, vb] = sh.edges[e];
+          const ax = pts[va * 2], ay = pts[va * 2 + 1];
+          const bx = pts[vb * 2], by = pts[vb * 2 + 1];
+          const dx = bx - ax, dy = by - ay;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len, ny = dx / len;
+          // Bend the edge sideways by the waveform, zero at both corners
+          // so neighbouring edges still meet.
+          let px = ax, py = ay;
+          for (let k = 1; k <= MELT_FLY_BENDS; k++) {
+            const t = k / MELT_FLY_BENDS;
+            const w = wn ? wave[Math.floor(((e * 7 + k * 5) % 64) / 64 * wn)] : 0;
+            const bi = e * MELT_FLY_BENDS + k - 1;
+            sh.bend[bi] += (w - sh.bend[bi]) * ease;
+            const off = Math.sin(t * Math.PI) * sh.bend[bi] * bend * scale;
+            const qx = ax + dx * t + nx * off, qy = ay + dy * t + ny * off;
+            const o = state.segs[n++];
+            o.x = px; o.y = py; o.xEnd = qx; o.yEnd = qy;
+            o.size = size; o.fade = fade;
+            px = qx; py = qy;
+          }
+        }
+      }
+      state.count = n;
     },
     particle(state, i) {
-      const a1 = state.angle + (i / state.n) * Math.PI * 2;
-      const a2 = state.angle + (((i + state.k) % state.n) / state.n) * Math.PI * 2;
-      const o = state.out;
-      o.x = Math.cos(a1) * state.r; o.y = Math.sin(a1) * state.r;
-      o.xEnd = Math.cos(a2) * state.r; o.yEnd = Math.sin(a2) * state.r;
-      return o;
+      return state.segs[i];
     },
   },
   // A ring of sparks fired outward on each bass hit, fading as it goes.
@@ -1063,7 +1298,7 @@ const MELT_PARTICLES = [
         state.spin += 0.7;
       }
       state.avg = state.avg * 0.8 + bass * 0.2;
-      state.r += 0.025 * meltStepNow;
+      state.r += 0.025 * meltMoveStep;
     },
     particle(state, i) {
       const a = state.spin + (i / state.count) * Math.PI * 2;
@@ -1340,7 +1575,7 @@ vec2 movemap(int m, vec2 p, vec4 k) {
     float f = pow(1.0 - 0.012 * sin(uTime * k.x + r * 4.0), S);
     return rot(p, S * k.y * sin(uTime * 0.5)) * f;
   }
-  // 9: zoom that pumps with the bass
+  // 9: zoom whose speed follows the song's tempo (see meltUpdateTempo)
   return rot(p, S * k.y) * pow(0.993 - 0.03 * uBass, S);
 }
 
@@ -1516,6 +1751,7 @@ function meltGLFrame(ctx, w, h) {
   meltGLResize(w, h);
 
   const bars = meltLatestBars, wave = meltLatestWave;
+  meltUpdateTempo(bars);
 
   // New content, as brightness: waveforms in red, particles in green.
   // "lighter" adds them, so a particle crossing a line doesn't erase it.
@@ -1539,7 +1775,6 @@ function meltGLFrame(ctx, w, h) {
   // Warp last frame into the other buffer, with the new content in.
   const ms = meltMovemapSched;
   const src = g.cur, dst = 1 - src;
-  const bass = Math.max(0, Math.min(1, (_bandAvg(bars, 0, 4) - 0.4) / 0.6));
   gl.bindVertexArray(g.vao);
   gl.useProgram(g.warp.p);
   gl.bindFramebuffer(gl.FRAMEBUFFER, g.fb[dst]);
@@ -1558,9 +1793,9 @@ function meltGLFrame(ctx, w, h) {
   gl.uniform1f(u("uBlend"), ms.blend);
   gl.uniform4fv(u("uParA"), meltMapParA);
   gl.uniform4fv(u("uParB"), meltMapParB || meltMapParA);
-  gl.uniform1f(u("uStep"), meltStepNow);
-  gl.uniform1f(u("uTime"), meltClock);
-  gl.uniform1f(u("uBass"), bass);
+  gl.uniform1f(u("uStep"), meltMoveStep);
+  gl.uniform1f(u("uTime"), meltMoveClock);
+  gl.uniform1f(u("uBass"), meltTempo);
   gl.uniform1f(u("uDecay"), Math.pow(MELT_GL_DECAY, meltStepNow));
   gl.uniform1f(u("uFloor"), (g.float ? 0.0015 : 0.004) * meltStepNow);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1638,6 +1873,7 @@ function drawMelt(ctx, w, h, bars, wave) {
   meltClock += _meltDt;
   meltStepNow = _meltDt * 30;
   meltTickAllSchedulers();
+  meltUpdateTempo(bars);
 
   // 1. Warp: resample the buffer we ended last frame with through the
   //    active movemap (or a blend of two, mid-crossfade), producing this
