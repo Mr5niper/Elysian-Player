@@ -1167,7 +1167,7 @@ function meltMapParams(m) {
     case 5: return [R(2, 6), R(2, 6), 0, 0];
     case 6: return [R(2, 5), R(2, 5), R(0.5, 1.5), 0];
     case 7: return [R(0.45, 0.8), sg() * R(0.04, 0.09), 0, 0];
-    case 8: return [R(0.985, 0.995), sg() * R(0.005, 0.02), 0, 0];
+    case 8: return [R(0.5, 1.5), sg() * R(0.01, 0.03), 0, 0];
     default: return [0, sg() * R(0.003, 0.012), 0, 0];
   }
 }
@@ -1317,16 +1317,17 @@ vec2 movemap(int m, vec2 p, vec4 k) {
   } else if (m == 6) {    // flowing water
     return p + S * 0.009 * vec2(sin(p.y * k.x + uTime * k.z), cos(p.x * k.y - uTime * 0.8));
   } else if (m == 7) {    // two vortices turning opposite ways
-    float side = p.x > 0.0 ? 1.0 : -1.0;
-    vec2 c = vec2(k.x * side, 0.0);
-    vec2 q = p - c;
-    float d = length(q);
-    q = rot(q, S * k.y * side * exp(-d * d * 3.0)) * pow(0.995, S);
-    return q + c;
-  } else if (m == 8) {    // mirrored, turning: builds up symmetry
-    vec2 q = rot(p, S * k.y);
-    q.x = abs(q.x);
-    return q * pow(k.x, S);
+    // Each vortex's pull is added as an offset that fades with distance,
+    // so the two blend into each other. Picking one vortex per half
+    // instead left a hard seam down the middle.
+    vec2 c1 = vec2(k.x, 0.0), c2 = vec2(-k.x, 0.0);
+    vec2 q1 = p - c1, q2 = p - c2;
+    vec2 off = rot(q1, S * k.y * exp(-dot(q1, q1) * 3.0)) - q1
+             + rot(q2, -S * k.y * exp(-dot(q2, q2) * 3.0)) - q2;
+    return (p + off) * pow(0.995, S);
+  } else if (m == 8) {    // breathing: rings swell and shrink, turning
+    float f = pow(1.0 - 0.012 * sin(uTime * k.x + r * 4.0), S);
+    return rot(p, S * k.y * sin(uTime * 0.5)) * f;
   }
   // 9: zoom that pumps with the bass
   return rot(p, S * k.y) * pow(0.993 - 0.03 * uBass, S);
