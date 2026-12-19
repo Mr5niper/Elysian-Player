@@ -474,7 +474,11 @@ CSS-driven element gets one for free; re-targeting mid-animation
 (continuous dragging in the picker) picks up from wherever the animation
 currently is, not the original start, so a fast drag reads as one
 continuous fade rather than a series of snaps. Melt (`vizMode 5`) runs its
-own independent palette system entirely and reads none of this.
+own independent palette system entirely and reads none of this. It draws
+on the GPU (WebGL2) when it can: a feedback buffer holding brightness in
+two channels, warped and faded by a shader every display frame, colored
+through two palette rows only at display time. The low-resolution CPU
+version is kept as the fallback; see the comments in `js/melt.js`.
 
 The album art crop tool (`#artcropmodal` in `index.html`, the `artCrop*`
 functions in `js/art-crop.js`) only ever exports the actual visible image

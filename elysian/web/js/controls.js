@@ -193,6 +193,12 @@ const intent = {
     selected.clear();
     paintRowStates();
   },
+  removeOne(id) {
+    api().remove([id]);
+    selected.delete(id);
+    if (selectionAnchor === id) selectionAnchor = null;
+    paintRowStates();
+  },
   clearPlaylist() {
     if (!state.tracks.length) return;
     openConfirm("Clear the entire playlist?", () => {

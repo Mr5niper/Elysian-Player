@@ -86,6 +86,12 @@ function renderWindow(force) {
         d.className = cls;
         row.appendChild(d);
       }
+      // Shown only while the row is hovered; see the tracks click handler.
+      const del = document.createElement("div");
+      del.className = "r-del";
+      del.title = "Remove from playlist";
+      del.textContent = "\u00D7";
+      row.appendChild(del);
       sizer.appendChild(row);
       rendered.set(t.id, row);
     }
@@ -427,6 +433,12 @@ $("tracks").addEventListener("click", (e) => {
   if (!row) return;
   const id = Number(row.dataset.id);
 
+  // The row's own x removes just that song, whatever else is selected.
+  if (e.target.closest(".r-del")) {
+    intent.removeOne(id);
+    return;
+  }
+
   if (e.shiftKey) {
     const run = selectionAnchor === null ? null : rangeIds(selectionAnchor, id);
     if (run) {
@@ -449,6 +461,6 @@ $("tracks").addEventListener("click", (e) => {
 
 $("tracks").addEventListener("dblclick", (e) => {
   const row = e.target.closest(".row");
-  if (row) intent.playTrack(Number(row.dataset.id));
+  if (row && !e.target.closest(".r-del")) intent.playTrack(Number(row.dataset.id));
 });
 
