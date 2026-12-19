@@ -859,6 +859,47 @@ function _melt3DProject(x, y, z, yaw, pitch) {
   return { x: x1 * p, y: y2 * p, p };
 }
 
+/* ---------- Shapes for the fly-through particle script ---------- */
+const MELT_FLY_LAYERS = 3;   // shapes on screen at once
+const MELT_FLY_FAR = 4;      // how far back a new shape starts
+
+function _meltGcd(a, b) { return b ? _meltGcd(b, a % b) : a; }
+
+/* A new random shape starting at depth z: an n-gon (k = 1) or a {n/k}
+   star, flat or as a prism, with random spin and tumble. At most 12
+   corners, so at most 36 edges (two rings and the struts between). */
+function _meltFlyShape(z) {
+  const n = 3 + Math.floor(Math.random() * 10);          // 3..12 corners
+  const ks = [1];
+  for (let k = 2; k * 2 < n; k++) if (_meltGcd(n, k) === 1) ks.push(k);
+  // About half the time a star, when this n has one.
+  const k = ks.length > 1 && Math.random() < 0.5
+    ? ks[1 + Math.floor(Math.random() * (ks.length - 1))] : 1;
+  const prism = Math.random() < 0.5;
+  const depth = prism ? 0.25 + Math.random() * 0.35 : 0;
+  const rings = prism ? [depth, -depth] : [0];
+  const verts = [], edges = [];
+  const turn = Math.random() * Math.PI * 2;
+  rings.forEach((zr, r) => {
+    for (let i = 0; i < n; i++) {
+      const a = turn + (i / n) * Math.PI * 2;
+      verts.push([Math.cos(a), Math.sin(a), zr]);
+      edges.push([r * n + i, r * n + (i + k) % n]);
+    }
+  });
+  if (prism) for (let i = 0; i < n; i++) edges.push([i, n + i]);
+  const dir = () => (Math.random() < 0.5 ? -1 : 1);
+  // Flat shapes tumble gently so they still read as 3D; prisms more.
+  const tumble = prism ? 0.03 : 0.012;
+  return {
+    z, verts, edges, proj: new Float32Array(verts.length * 2),
+    yaw: Math.random() * 6.28, pitch: Math.random() * 6.28, spin: 0,
+    yawSpeed: dir() * Math.random() * tumble,
+    pitchSpeed: dir() * Math.random() * tumble,
+    spinSpeed: dir() * (0.005 + Math.random() * 0.02),
+  };
+}
+
 /* Each script preallocates one reusable output object in init(), and
    particle() mutates it in place and returns it, rather than allocating a
    fresh object literal on every one of state.count calls, every frame
@@ -1023,29 +1064,72 @@ const MELT_PARTICLES = [
       return o;
     },
   },
-  // A spinning star outline ({5/2}, {7/2}, {6/2} or {8/3}), its size
-  // breathing with the mids.
+  // Shapes flying out of the middle: a few at a time, each born small and
+  // far away in the centre and growing until it passes the edges of the
+  // screen, when a new one starts far back. Each new shape is picked at
+  // random - a plain polygon (triangle up to dodecagon) or a star - and is
+  // either flat or a 3D prism, with its own spin and tumble. Bass pushes
+  // them along faster, the mids make them breathe a little.
+  //
+  // Stars only use {n/k} with n and k sharing no factor, so each is one
+  // continuous line. That rules out the compound stars, the six-point
+  // {6/2} (the Star of David) among them; a plain hexagon is still fine.
   {
     init() {
-      const n = 5 + Math.floor(Math.random() * 4);
-      return {
-        count: n, n, k: n === 8 ? 3 : 2, angle: Math.random() * 6.28, r: 0.4,
-        spin: (Math.random() < 0.5 ? -1 : 1) * (0.01 + Math.random() * 0.015),
-        out: { x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.006, style: 2, fade: 0.2 },
-      };
+      const layers = [];
+      for (let l = 0; l < MELT_FLY_LAYERS; l++) {
+        layers.push(_meltFlyShape(1 + l * (MELT_FLY_FAR - 1) / MELT_FLY_LAYERS));
+      }
+      const segs = [];
+      for (let i = 0; i < MELT_FLY_LAYERS * 36; i++) {
+        segs.push({ x: 0, y: 0, xEnd: 0, yEnd: 0, size: 0.006, style: 2, fade: 0 });
+      }
+      return { count: 0, layers, segs, avg: 0 };
     },
     newframe(state, wave, bars) {
-      state.angle += state.spin * meltStepNow;
+      const bass = _bandAvg(bars, 0, 4);
+      const kick = Math.max(0, Math.min(1, (bass - 0.4) / 0.6));
+      // A bass hit above the running average gives an extra shove.
+      const hit = bass > state.avg + 0.05 ? 0.04 : 0;
+      state.avg = state.avg * 0.85 + bass * 0.15;
       const mid = Math.max(0, (_bandAvg(bars, 6, 20) - 0.35) / 0.65);
-      state.r = 0.38 + mid * 0.3;
+      const speed = (0.02 + kick * 0.05 + hit) * meltStepNow;
+      const edge = Math.max(meltSpan, 0.6) * 1.4 + 0.2;
+
+      let n = 0;
+      for (let l = 0; l < state.layers.length; l++) {
+        let sh = state.layers[l];
+        sh.z -= speed;
+        sh.yaw += sh.yawSpeed * meltStepNow;
+        sh.pitch += sh.pitchSpeed * meltStepNow;
+        sh.spin += sh.spinSpeed * meltStepNow;
+        let scale = 0.25 / Math.max(sh.z, 0.01);
+        if (sh.z <= 0.05 || scale > edge) {
+          sh = state.layers[l] = _meltFlyShape(MELT_FLY_FAR + Math.random() * 0.5);
+          scale = 0.25 / sh.z;
+        }
+        scale *= 1 + mid * 0.15;
+        // Dim while far off, full brightness once it is close.
+        const fade = Math.max(0.05, Math.min(0.9, (sh.z - 0.4) / (MELT_FLY_FAR - 0.4)));
+        const size = Math.min(0.014, 0.004 + scale * 0.006);
+        const c = Math.cos(sh.spin), sn = Math.sin(sh.spin);
+        const pts = sh.proj;
+        for (let v = 0; v < sh.verts.length; v++) {
+          const [x0, y0, z0] = sh.verts[v];
+          const pr = _melt3DProject(x0 * c - y0 * sn, x0 * sn + y0 * c, z0, sh.yaw, sh.pitch);
+          pts[v * 2] = pr.x * scale; pts[v * 2 + 1] = pr.y * scale;
+        }
+        for (const [va, vb] of sh.edges) {
+          const o = state.segs[n++];
+          o.x = pts[va * 2]; o.y = pts[va * 2 + 1];
+          o.xEnd = pts[vb * 2]; o.yEnd = pts[vb * 2 + 1];
+          o.size = size; o.fade = fade;
+        }
+      }
+      state.count = n;
     },
     particle(state, i) {
-      const a1 = state.angle + (i / state.n) * Math.PI * 2;
-      const a2 = state.angle + (((i + state.k) % state.n) / state.n) * Math.PI * 2;
-      const o = state.out;
-      o.x = Math.cos(a1) * state.r; o.y = Math.sin(a1) * state.r;
-      o.xEnd = Math.cos(a2) * state.r; o.yEnd = Math.sin(a2) * state.r;
-      return o;
+      return state.segs[i];
     },
   },
   // A ring of sparks fired outward on each bass hit, fading as it goes.
