@@ -211,7 +211,7 @@ Double-click the cover or the waveform to swap the whole row into a live visuali
   <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/2e5b2d17-bf8a-4fc6-a3d6-025f6b25557c" />
 
   <br>
-* **Melt** continuously resamples its own previous frame through a shifting coordinate warp, so whatever's drawn into it keeps getting dragged, spiraled or rippled by the frame before it - the technique behind Sonique's classic "Smear" visualizer, reimplemented from scratch rather than ported. Its color palette, particle shapes, and waveform paths each hold for a while on their own independent timer, then crossfade to a new one.
+* **Melt** continuously resamples its own previous frame through a shifting coordinate warp, so whatever's drawn into it keeps getting dragged, spiraled or rippled by the frame before it - the technique behind Sonique's classic "Smear" visualizer, reimplemented from scratch rather than ported. Its color palette, particle shapes, and waveform paths each hold for a while on their own independent timer, then crossfade to a new one. It runs on the graphics card at close to the window's own resolution and up to 60 frames a second, with ten warp styles, seven palettes and a dozen shapes; trails fade out cleanly rather than leaving stuck colors behind. Without WebGL it falls back to the original low-resolution version.
 
   <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/1979e2ad-4f76-4f58-9274-73b52d357eb6" />
 
