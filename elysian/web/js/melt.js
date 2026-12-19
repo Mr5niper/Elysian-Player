@@ -590,6 +590,17 @@ function _meltE(bars, t) {
   return Math.max(0, Math.min(1, (_sampleArray(bars, t) - 0.35) / 0.65));
 }
 
+/* _meltE for shapes that go once around a circle (t 0..1 is one full
+   turn). Walking the spectrum straight round put the top bars, which
+   hardly move, all in the top-right quarter, so that part sat still.
+   Instead the spectrum runs out and back: bass at the right, upper mids
+   at the left, top and bottom halves the same, and the start and end of
+   the turn meet on matching bars. The top quarter of the bars is left
+   out for the same reason. */
+function _meltRingE(bars, t) {
+  return _meltE(bars, (1 - Math.abs(2 * t - 1)) * 0.75);
+}
+
 function _meltPoints(n) {
   return Array.from({ length: n }, () => ({ x: 0, y: 0, fade: 0 }));
 }
@@ -664,7 +675,7 @@ const MELT_WAVEFORMS = [
     },
     newline() {},
     step(state, t, i, wave, bars) {
-      const e = _meltE(bars, t);
+      const e = _meltRingE(bars, t);
       const theta = t * Math.PI * 2;
       const r = 0.3 + e * 0.45;
       const p = state.points[0][i];
@@ -867,7 +878,7 @@ const MELT_PARTICLES = [
     particle(state, i, wave, bars) {
       const t = i / state.count;
       const theta = t * Math.PI * 2;
-      const e = _meltE(bars, t);
+      const e = _meltRingE(bars, t);
       const r = 0.4 + e * 0.35;
       const o = state.out;
       o.x = Math.cos(theta) * r; o.y = Math.sin(theta) * r;
@@ -973,7 +984,7 @@ const MELT_PARTICLES = [
     particle(state, i, wave, bars) {
       const t = i / state.count;
       const theta = t * Math.PI * 2;
-      const e = _meltE(bars, t);
+      const e = _meltRingE(bars, t);
       const rInner = 0.2, rOuter = 0.2 + e * 0.4;
       const o = state.out;
       o.x = Math.cos(theta) * rInner; o.y = Math.sin(theta) * rInner;
