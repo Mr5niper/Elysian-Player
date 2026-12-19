@@ -1004,6 +1004,18 @@ class Api:
             return
         if self._current_id in ids:
             self._do_stop()
+            # The track is gone, not just stopped: forget it the same way
+            # clearing the playlist does. The frontend drops its waveform
+            # only when current_id changes, so leaving the old id here kept
+            # the removed track's waveform on Now Playing.
+            with self._lock:
+                self._current_id = -1
+            self._peaks = []
+            self._peaks_for = None
+            self._visualizer_ready_for = None
+            self._visualizer_pending = None
+            self._resume_id = -1
+            self._resume_at = 0.0
         self._playlist.remove_ids(ids)
         self._play_context = {"source": "playlist", "kind": "", "title": ""}
         # Only worth reshuffling if shuffle is on. Correctness never depended
