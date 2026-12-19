@@ -618,7 +618,7 @@ const MELT_WAVEFORMS = [
     step(state, t, i, wave) {
       const w = _sampleArray(wave, t);
       const p = state.points[0][i];
-      p.x = (t * 2 - 1) * meltSpan; p.y = w * 0.6; p.fade = 1 - Math.min(1, Math.abs(w));
+      p.x = (t * 2 - 1) * meltSpan; p.y = w * 0.5; p.fade = 1 - Math.min(1, Math.abs(w));
     },
   },
   // Three concentric rings, each centre slowly orbiting, radius pulsing
@@ -681,7 +681,7 @@ const MELT_WAVEFORMS = [
     step(state, t, i, wave) {
       const w = _sampleArray(wave, t);
       const x = (t * 2 - 1) * meltSpan * 0.95;
-      const y = 0.4 + w * 0.35;
+      const y = 0.3 + w * 0.25;
       const fade = 1 - Math.min(1, Math.abs(w) * 1.5);
       const a = state.points[0][i], b = state.points[1][i];
       a.x = x; a.y = y; a.fade = fade;
@@ -762,15 +762,15 @@ function meltSetTarget(ctx, w, h, gpu) {
     ctx, w, h,
     // CPU: script x/y -1..1 stretch across the whole buffer. GPU: one
     // unit is half the height, so shapes keep their proportions.
-    toX: gpu ? (x) => w / 2 + x * h / 2 : (x) => (x * 0.5 + 0.5) * w,
-    toY: (y) => (y * 0.5 + 0.5) * h,
+    toX: gpu ? (x) => w / 2 + x * h / 2 * MELT_GL_ZOOM : (x) => (x * 0.5 + 0.5) * w,
+    toY: gpu ? (y) => h / 2 + y * h / 2 * MELT_GL_ZOOM : (y) => (y * 0.5 + 0.5) * h,
     // What the old 384-wide buffer counted as its width, for line and
     // dot sizes.
-    unit: gpu ? h * MELT_ASPECT : w,
+    unit: gpu ? h * MELT_ASPECT * 1.25 : w,
     waveColor: gpu ? meltGLIntensity(MELT_GL_RED) : meltPaletteFade,
     partColor: gpu ? meltGLIntensity(MELT_GL_GREEN) : meltPaletteFade,
   };
-  meltSpan = gpu ? w / h : 1;
+  meltSpan = gpu ? w / h / MELT_GL_ZOOM : 1;
 }
 
 function meltDrawWaveformScript(script, state, wave, bars, alpha) {
@@ -788,18 +788,21 @@ function meltDrawWaveformScript(script, state, wave, bars, alpha) {
   ctx.globalAlpha = alpha;
   ctx.lineWidth = 1.5 * unit / MELT_W;
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   for (let p = 0; p < script.numPaths; p++) {
     const pts = state.points[p];
-    for (let i = 1; i < pts.length; i++) {
-      // One stroke per segment, not one path with a single strokeStyle:
-      // canvas strokes are a single flat color, so a fade that varies
-      // along the path (louder = brighter) needs a stroke per segment.
-      ctx.strokeStyle = waveColor(pts[i].fade);
-      ctx.beginPath();
-      ctx.moveTo(toX(pts[i - 1].x), toY(pts[i - 1].y));
-      ctx.lineTo(toX(pts[i].x), toY(pts[i].y));
-      ctx.stroke();
-    }
+    // One stroke for the whole path, brightness from how loud the path is
+    // overall. It used to be a stroke per segment, for brightness varying
+    // along the line, but each segment's rounded ends overlapped the next
+    // one's, and on the GPU overlay (which adds brightness) every joint
+    // showed up as a bright dot.
+    let fade = 0;
+    for (let i = 0; i < pts.length; i++) fade += pts[i].fade;
+    ctx.strokeStyle = waveColor(Math.min(1, (fade / pts.length) * 0.8));
+    ctx.beginPath();
+    ctx.moveTo(toX(pts[0].x), toY(pts[0].y));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(toX(pts[i].x), toY(pts[i].y));
+    ctx.stroke();
   }
   ctx.globalAlpha = 1;
 }
@@ -1129,6 +1132,13 @@ function meltDrawParticles(wave, bars) {
    zero instead of getting stuck one step above it. */
 const MELT_GL_MOVEMAP_COUNT = 10;
 const MELT_GL_MAX_PIXELS = 1920 * 1080;
+/* How big the shapes are drawn: 1 would make one script unit half the
+   height, which left everything bunched in the middle of a wide window. */
+const MELT_GL_ZOOM = 1.7;
+/* How much brightness survives each 30fps-sized step. High enough that
+   trails reach the edges and fill the picture, low enough that they still
+   clear rather than piling up. */
+const MELT_GL_DECAY = 0.975;
 let meltGL = null;          // set up on first use; null means the CPU path
 let meltGLTried = false;    // only tried once: a failure or lost context
                              // stays on the CPU path for the session
@@ -1334,8 +1344,7 @@ void main() {
   vec2 d = 0.35 / uRes;
   vec2 c = (texture(uPrev, uv + vec2(d.x, d.y)).rg + texture(uPrev, uv + vec2(-d.x, d.y)).rg
           + texture(uPrev, uv + vec2(d.x, -d.y)).rg + texture(uPrev, uv - d).rg) * 0.25;
-  float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-  c = max(c * inside * uDecay - uFloor, 0.0);
+  c = max(c * uDecay - uFloor, 0.0);
   c = max(c, texture(uOver, vUv).rg);
   outColor = vec4(c, 0.0, 1.0);
 }`;
@@ -1455,6 +1464,11 @@ function meltGLResize(w, h) {
     if (g.tex[i]) gl.deleteTexture(g.tex[i]);
     if (g.fb[i]) gl.deleteFramebuffer(g.fb[i]);
     const t = meltGLTexture(gl);
+    // Reads past the edge reflect back in rather than reading black, so
+    // a movemap pulling inward fills the edges from what is already
+    // there instead of drawing a black border.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
     if (g.float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, fw, fh, 0, gl.RGBA, gl.HALF_FLOAT, null);
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     const fb = gl.createFramebuffer();
@@ -1535,7 +1549,7 @@ function meltGLFrame(ctx, w, h) {
   gl.uniform1f(u("uStep"), meltStepNow);
   gl.uniform1f(u("uTime"), meltClock);
   gl.uniform1f(u("uBass"), bass);
-  gl.uniform1f(u("uDecay"), Math.pow(0.955, meltStepNow));
+  gl.uniform1f(u("uDecay"), Math.pow(MELT_GL_DECAY, meltStepNow));
   gl.uniform1f(u("uFloor"), (g.float ? 0.0015 : 0.004) * meltStepNow);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   g.cur = dst;
