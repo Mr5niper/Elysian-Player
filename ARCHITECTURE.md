@@ -54,7 +54,7 @@ local snapshot in the frontend: the rows already loaded, whatever was drilled
 into, the selection, and exact scroll position. Switching tabs restores that
 snapshot directly instead of re-querying the backend, so it's a visit, not a
 reload. A snapshot is invalidated, forcing a fresh query on next visit, when
-the library index actually changes underneath it — a rescan, a root removed,
+the library index actually changes underneath it: a rescan, a root removed,
 a tag edit that changes grouping. An active filter always bypasses the cached
 snapshot, since the cache may not reflect it.
 
@@ -65,7 +65,7 @@ snapshot, which meant the first visit to a tab in a session persisted
 correctly and every visit after that silently didn't, since it always took
 the same early return. Whichever tab happened to be visited for the first
 time last, not whichever was actually looked at last, is what ended up
-remembered — a session that went Albums → Artists → back to Albums (already
+remembered. A session that went Albums → Artists → back to Albums (already
 visited, so restored from cache, so silently not persisted) reopened on
 Artists, not Albums, no matter how long Albums was the last thing on screen
 before closing.
@@ -252,14 +252,14 @@ already rendered locally.
 ### Sort names
 
 Four extra columns on each track (`title_sort`, `artist_sort`,
-`album_sort`, `album_artist_sort`) hold what iTunes calls Sort Name,
-Sort Artist, Sort Album and Sort Album Artist - an explicit filing
-order that overrides how a name sorts without changing what is
-actually displayed, editable on their own Sorting tab in the tag
-editor, next to Album Art. They map to ID3's `TSOT`/`TSOP`/`TSOA`/
+`album_sort`, `album_artist_sort`) hold Sort Title, Sort Artist,
+Sort Album and Sort Album Artist: an explicit filing order that
+overrides how a name sorts without changing what is actually
+displayed, editable on their own Sorting tab in the tag editor, next
+to Album Art. They map to ID3's `TSOT`/`TSOP`/`TSOA`/
 `TSO2` frames for MP3 and WAV, and to `titlesort`/`artistsort`/
-`albumsort`/`albumartistsort` Vorbis comments for FLAC and OGG - the
-same tag names iTunes itself reads and writes, verified with real
+`albumsort`/`albumartistsort` Vorbis comments for FLAC and OGG, the
+standard names for these tags, verified with real
 round-trip write/read tests against actual files in all four formats
 rather than assumed from the tag names alone. WAV needed the same
 raw-frame fallback `scanner.py` already uses for title/artist/album/
@@ -474,7 +474,24 @@ CSS-driven element gets one for free; re-targeting mid-animation
 (continuous dragging in the picker) picks up from wherever the animation
 currently is, not the original start, so a fast drag reads as one
 continuous fade rather than a series of snaps. Melt (`vizMode 5`) runs its
-own independent palette system entirely and reads none of this.
+own independent palette system entirely and reads none of this. It draws
+on the GPU (WebGL2) when it can: a feedback buffer holding brightness in
+two channels, warped and faded by a shader every display frame, colored
+through two palette rows only at display time. The low-resolution CPU
+version is kept as the fallback; see the comments in `js/melt.js`.
+
+Melt's movement (warps, rotations, drifting particles, the fly-through
+shapes) advances by `meltMoveStep` rather than the raw frame step.
+`meltUpdateTempo` counts bass hits over the last few seconds and eases
+the result over about two seconds, so movement runs from half speed for
+slow songs to one and a half times for fast ones without following
+individual peaks. What dances to the music (waveform lines, shapes
+reaching out, brightness) still reads the spectrum directly. Each
+category's next pick comes from `meltNextPick`: a shuffled round in
+which every option plays once before any repeats. For the GPU warps, a
+round holds one fewer spinning style than calm ones, each placed
+between two calm ones, and the spinning styles take turns across
+rounds.
 
 The album art crop tool (`#artcropmodal` in `index.html`, the `artCrop*`
 functions in `js/art-crop.js`) only ever exports the actual visible image
