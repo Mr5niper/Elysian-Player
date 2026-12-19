@@ -25,7 +25,7 @@ megabytes. Audio runs on miniaudio.
 * Pick the app's own accent color from a built-in picker, no OS dialog
   involved; the whole interface, waveform included, re-derives from
   whatever is chosen. See [Appearance](#appearance).
-* Draws a waveform of the current track.
+* Draws a waveform of the current track, sized to the cover beside it.
 * Double-click the cover or the waveform to swap the whole row into a live
   visualizer instead. Five modes to cycle through, then back to normal.
   See [Visualizer](#visualizer).
@@ -52,6 +52,8 @@ megabytes. Audio runs on miniaudio.
   Repeat cycles off, all, one.
 * Click the speaker icon to mute. The slider keeps your volume, unmuting
   restores it, and moving the volume while muted unmutes.
+* Remove a single song with the × that appears at the end of its row when
+  you hover over it, or remove every selected song with `Delete`.
 * Clear the whole playlist from the toolbar or with `Ctrl+Shift+Delete`. It
   asks first, and a folder scan running at the time stops rather than
   refilling the list you just emptied.
