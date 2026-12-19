@@ -852,10 +852,46 @@ class Api:
         # though this reported a count.
         return len(added)
 
+    def _file_dialog(self, *args, **kwargs):
+        """Shows a file or folder dialog on the window's own UI thread.
+
+        pywebview runs each bridge call on a new thread that ends when the
+        call returns. A dialog shown there leaves Windows holding cached
+        network folder objects tied to that thread, so the next dialog on a
+        network share (typically Open Folder after Open File) waited 20 to
+        30 seconds on the dead thread before it appeared. The UI thread
+        lives for the whole session, so dialogs shown there open straight
+        away. Falls back to the plain call if the window cannot be reached
+        that way.
+        """
+        form = None
+        try:
+            from webview.platforms.winforms import BrowserView
+            form = BrowserView.instances.get(self._window.uid)
+        except Exception:
+            form = None
+        if form is None or not form.InvokeRequired:
+            return self._window.create_file_dialog(*args, **kwargs)
+
+        from System import Action
+
+        box = {}
+
+        def run():
+            try:
+                box["result"] = self._window.create_file_dialog(*args, **kwargs)
+            except Exception as exc:
+                box["error"] = exc
+
+        form.Invoke(Action(run))
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
     def add_files(self) -> int:
         import webview
 
-        result = self._window.create_file_dialog(
+        result = self._file_dialog(
             webview.OPEN_DIALOG, allow_multiple=True,
             file_types=("Audio (*.mp3;*.flac;*.wav;*.ogg)", "All files (*.*)"))
         return self._ingest(result or [])
@@ -863,7 +899,7 @@ class Api:
     def add_folder(self) -> int:
         import webview
 
-        result = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        result = self._file_dialog(webview.FOLDER_DIALOG)
         return self._ingest(result or [])
 
     def _add_paths(self, paths) -> int:
@@ -879,7 +915,7 @@ class Api:
         """
         import webview
 
-        result = self._window.create_file_dialog(
+        result = self._file_dialog(
             webview.OPEN_DIALOG,
             file_types=("Playlists (*.m3u;*.m3u8)", "All files (*.*)"))
         if not result:
@@ -918,7 +954,7 @@ class Api:
         if not len(self._playlist):
             self._post("status", "Playlist is empty")
             return False
-        result = self._window.create_file_dialog(
+        result = self._file_dialog(
             webview.SAVE_DIALOG, save_filename="playlist.m3u")
         if not result:
             return False
@@ -2180,7 +2216,7 @@ class Api:
         """Picks a folder, then hands the work to the worker."""
         import webview
 
-        result = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        result = self._file_dialog(webview.FOLDER_DIALOG)
         if not result:
             return 0
         folder = result[0] if isinstance(result, (list, tuple)) else result
