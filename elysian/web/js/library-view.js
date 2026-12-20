@@ -14,7 +14,7 @@
 // normal, unfiltered state - clearing the box later fixed only whichever
 // tab was current at that exact moment, not the others already
 // contaminated.
-let libFilterByView = { albums: "", artists: "", genres: "", songs: "" };
+let libFilterByView = { albums: "", playlists: "", artists: "", genres: "", songs: "" };
 let libSelfHealAttempted = false;
 
 const fmtCount = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -28,6 +28,17 @@ function libraryOpened() {
     // asking for the state first costs one call on the first open only.
     const ask = (view) => {
       traceLibJS(`libraryOpened/ask(${view}) starting`);
+      if (view === "playlists") {
+        // Playlist files are not a library query, so none of the browse
+        // machinery below applies.
+        libView = view;
+        libLoading = false;
+        document.querySelectorAll(".libtab").forEach((x) =>
+          x.classList.toggle("active", x.dataset.lib === libView));
+        renderLibrary();
+        plsEnter();
+        return;
+      }
       try {
         libView = view;
         libDesiredNeedle = $("libfilter").value.trim();
@@ -98,7 +109,7 @@ function libraryOpened() {
     if (typeof a.library_get_state === "function") {
       a.library_get_state()
         .then((st) => ask(
-          st && ["albums", "artists", "genres", "songs"].includes(st.view)
+          st && ["albums", "playlists", "artists", "genres", "songs"].includes(st.view)
             ? st.view : libView))
         .catch(() => ask(libView));
     } else {
@@ -135,7 +146,8 @@ function restoreInlineAlbumUI() {
     spacer.insertAdjacentElement("afterend", $("lib-edit"));
     $("lib-edit").insertAdjacentElement("afterend", $("lib-queue"));
     $("lib-queue").insertAdjacentElement("afterend", $("lib-queue-all"));
-    $("lib-queue-all").insertAdjacentElement("afterend", $("lib-play"));
+    $("lib-queue-all").insertAdjacentElement("afterend", $("lib-tolist"));
+    $("lib-tolist").insertAdjacentElement("afterend", $("lib-play"));
   }
 }
 
@@ -236,6 +248,7 @@ function placeInlineAlbumDetail() {
     actions.appendChild($("lib-edit"));
     actions.appendChild($("lib-queue"));
     actions.appendChild($("lib-queue-all"));
+    actions.appendChild($("lib-tolist"));
     actions.appendChild($("lib-play"));
   }
 
@@ -389,6 +402,10 @@ function renderLibrary() {
 
   if (!inlineAlbum) restoreInlineAlbumUI();
 
+  // The Playlists tab has panes of its own (playlists.js). The Folders
+  // panel still replaces it like any other tab, so that check comes first.
+  $("plsview").classList.toggle("hidden", libView !== "playlists" || libShowFolders);
+
   // Managing folders replaces the browse area rather than floating over
   // it, so there is never a question of which thing a click belongs to.
   folders.classList.toggle("hidden", !libShowFolders);
@@ -401,6 +418,16 @@ function renderLibrary() {
     crumb.classList.add("hidden");
     empty.classList.add("hidden");
     renderFolders();
+    return;
+  }
+
+  if (libView === "playlists") {
+    grid.classList.add("hidden");
+    $("libdetail").classList.add("hidden");
+    crumb.classList.add("hidden");
+    empty.classList.add("hidden");
+    $("libstat").classList.add("hidden");
+    plsRender();
     return;
   }
 
@@ -1130,6 +1157,7 @@ function setLibView(name) {
     libFilterByView[libView] = $("libfilter").value.trim();
     libTabState[libView] = captureCurrentLibTabState();
 
+    const leaving = libView;
     libView = name;
     document.querySelectorAll(".libtab").forEach((b) =>
       b.classList.toggle("active", b.dataset.lib === name));
@@ -1140,6 +1168,18 @@ function setLibView(name) {
     // tab was open before.
     $("libfilter").value = libFilterByView[name] || "";
     paintLibFilterClearBtn();
+
+    if (name === "playlists") {
+      libLoading = false;
+      libGridSig = "";
+      libDetail = null;
+      libSelected.clear();
+      libAnchor = null;
+      renderLibrary();
+      plsEnter();
+      return;
+    }
+    if (leaving === "playlists") plsLeave();
 
     const saved = libTabState[name];
     const activeNeedle = $("libfilter").value.trim();
@@ -1309,6 +1349,12 @@ function applyLibraryFilter(needle, immediate) {
   traceLibJS(`applyLibraryFilter: view=${view} needle=${JSON.stringify(needle)} ` +
              `immediate=${immediate} itemsBefore=${libItems.length}`);
   libFilterByView[view] = needle;
+  if (view === "playlists") {
+    // Filtered here, by name or within the open playlist.
+    paintLibFilterClearBtn();
+    plsRender();
+    return;
+  }
   libDesiredNeedle = needle;
   libDetail = null;
   libAnchor = null;
@@ -1582,6 +1628,7 @@ function applyLibraryTick(tick) {
     collectArt(libArtSeq);
   }
   if (!libOpened) return;
+  plsTick(tick);
   if (tick.library_browser_revision !== libBrowserRevision) {
     libBrowserRevision = tick.library_browser_revision;
     if (libPending > 0) libPending--;
@@ -1690,7 +1737,7 @@ function applyLibraryTick(tick) {
       // Invalidated above; if the currently visible tab was one of them,
       // reload it now with whatever is currently typed rather than
       // waiting for a manual tab switch to notice.
-      if (view === "library" && libOpened) {
+      if (view === "library" && libOpened && libView !== "playlists") {
         const current = libTabState[libView];
         if (!current || current.stale) {
           libDesiredNeedle = $("libfilter").value.trim();
@@ -1758,7 +1805,7 @@ function applyLibraryTick(tick) {
   if (libItems.length > 0) {
     libSelfHealAttempted = false;
   } else if (libOpened && view === "library" && !libShowFolders
-      && libDetail === null && !libLoading && libItems.length === 0
+      && libView !== "playlists" && libDetail === null && !libLoading && libItems.length === 0
       && !libFilterByView[libView] && libRoots.length > 0
       && !libSelfHealAttempted) {
     libSelfHealAttempted = true;

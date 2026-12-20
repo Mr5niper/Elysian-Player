@@ -56,7 +56,8 @@ snapshot directly instead of re-querying the backend, so it's a visit, not a
 reload. A snapshot is invalidated, forcing a fresh query on next visit, when
 the library index actually changes underneath it: a rescan, a root removed,
 a tag edit that changes grouping. An active filter always bypasses the cached
-snapshot, since the cache may not reflect it.
+snapshot, since the cache may not reflect it. The Playlists tab works
+differently; see [Playlist files](#playlist-files).
 
 Restoring from that local snapshot still calls `library_note_view` before
 returning, even though it skips the backend round trip for the data itself.
@@ -373,13 +374,48 @@ combined time before it could even start; verified directly by timing the
 actual query strings at realistic library scale. Every write path (root
 add/remove, batch upserts, schema migrations) still holds the lock.
 
+### Playlist files
+
+The Playlists tab edits `.m3u` and `.m3u8` files in the library folders
+directly (`services/playlists.py`, `js/playlists.js`). The scan's folder
+walk already lists every folder, so it records playlist files in a
+`playlists` table on the same pass and forgets the ones it no longer finds.
+A library indexed before playlists were recorded has none, so the first
+visit to the tab walks the folders once for playlist files only (no tags
+read) and marks that done in the `meta` table.
+
+The page calls these bridge methods directly and gets an answer back,
+rather than posting to the worker and polling: each is one file read or
+write that the page is waiting on, and none of them touches playback.
+`playlists_revision` in the tick only says the list itself changed, after a
+scan or that first search.
+
+A playlist is held as a list of entries, not paths. It can name the same
+file twice or a file that is gone, and both have to survive opening and
+saving. Rows in the editor carry an id per entry for the same reason: the
+library's own track lists key rows by path, which cannot tell two copies of
+one song apart, so the tab has its own panes instead of reusing the album
+detail. Every change is saved after a short pause, and saves, renames,
+deletes and additions run one after another in the page, since each bridge
+call runs on a thread of its own and two could otherwise finish out of
+order. A file is written to a temporary file in the same folder and moved
+over the old one.
+
+Reading tries UTF-8 first and falls back to the Windows code page, which is
+what older programs wrote plain `.m3u` files in. The encoding read is kept
+and used again for the save when every name still fits.
+
+Dragging library tracks onto a playlist works by making the library's
+track rows draggable when pressed, so the views that draw those rows did
+not change.
+
 ## Frontend implementation notes
 
-The frontend's JavaScript is twelve files in `web/js/`, split by area from
+The frontend's JavaScript is thirteen files in `web/js/`, split by area from
 what used to be one 5,700-line `app.js`: `core.js` (shared state, helpers,
 view switching), `playlist.js`, `dragdrop.js`, `controls.js`, `library.js`
 (library state and the tag editor), `art-crop.js`, `library-view.js`,
-`theme.js`, `visualizer.js`, `melt.js`, `library-resize.js` and `sync.js`
+`playlists.js` (the Library's Playlists tab), `theme.js`, `visualizer.js`, `melt.js`, `library-resize.js` and `sync.js`
 (polling and startup). They are plain `<script>` tags, not ES modules,
 listed in order at the bottom of `index.html`. Plain scripts share one
 global scope, so every function and top-level `let`/`const` in one file is
