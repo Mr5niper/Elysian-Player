@@ -128,19 +128,41 @@ the last scan happened to see, and refreshes the index for those exact files
 as a side effect of that same read. Saving compares the fresh read against
 what is already indexed and writes only the rows that actually changed.
 
-Saving tags on the file currently loaded for playback needs the engine to
-actually let go of it first, and pausing or stopping playback is not
-enough for that: the decoder underneath keeps the file open regardless of
-playback state, confirmed directly against the backend's own file
-descriptor rather than assumed from the Python-level API looking like it
-should have released it. The only thing that releases a file at all is
-loading a different one over it, which is why `PlaybackEngine.release_file()`
-exists separately from `stop()` - it points the engine at a tiny silent
-file generated on the fly, forcing the previous one closed without playing
-anything audible, then the save flow reloads and resumes the original
-track at its saved position once the write finishes. Anything that
-touches playback state around a tag save should call `release_file()`,
-not `stop()`; `stop()` alone will silently leave the file locked.
+Saving tags on the file currently playing stops it first with
+`PlaybackEngine.release_file()`, then the save flow reloads the track and
+resumes it at its saved position once the write finishes, so what plays
+afterwards is the rewritten file. The engine plays from memory and never
+keeps a file open, so nothing is locked during the write; stopping first is
+what keeps the old copy in memory from playing on over the new one.
+
+### Playback
+
+`playback/engine.py` reads each track into memory in full and decodes it
+from there with a miniaudio decoder, a chunk at a time, as the sound device
+asks for audio. Nothing touches the disk or a network share while a track
+plays. The device callback runs Python, so it needs the interpreter lock in
+time: the device keeps four 60ms chunks queued, which rides out other
+threads holding the lock for a while. Pause and seek restart the device so
+they take effect at once instead of after that queue drains, and position
+is estimated from what has been handed to the device less what is still
+queued, so the progress bar and visualizer follow what is heard.
+
+Gapless playback: the worker loop calls `_queue_next_for_gapless` every
+pass, which peeks at what `_next_id(auto=True)` would pick without drawing
+it (the end of the shuffle bag, the next row, a wrap for repeat-all, the
+same track for repeat-one) and hands its path to `engine.set_next()`. The
+engine reads and opens it on a background thread. When the current track's
+decoder runs out inside the callback and the next one is ready at the same
+sample rate, its audio continues in that same callback. The engine records
+the switch with the time its first frame will be heard;
+`_take_gapless_switches` picks it up after that and runs the same
+bookkeeping a normal start does (`_became_current`), drawing the track from
+the shuffle bag. Until then `_queue_next_for_gapless` leaves the read-ahead
+alone, since `_current_id` still names the previous track. If the next
+track is not ready or its sample rate differs, the current one ends and
+`_advance_if_finished` starts the next as before, reusing the read-ahead if
+it finished. A shuffle that runs out of its bag needs a fresh draw, so that
+one change of track is not gapless.
 
 ### How tags are written
 

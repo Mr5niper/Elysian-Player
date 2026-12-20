@@ -16,6 +16,11 @@ megabytes. Audio runs on miniaudio.
 ## Features
 
 * Plays MP3, FLAC, WAV and OGG.
+* Plays from one song into the next with no gap. The next song is read into
+  memory while the current one plays and its audio starts on the very next
+  sample, as long as both songs have the same sample rate and the next one
+  has finished loading. MP3s are trimmed of the silence encoders add at each
+  end, when the file says how much that is.
 * Reads title, artist, album and duration from tags with mutagen. Untagged
   files fall back to their filename.
 * Shows embedded album art. If a track has none, the folder it lives in is
@@ -271,6 +276,9 @@ until it has to:
   over a slow share only ever pays that cost once, not on every startup. All
   four library tabs, and the cover fill, start populating the moment the app
   launches rather than waiting for a first visit to Library.
+* Each song is read into memory in full before it plays, so playback never
+  waits on the share partway through a song, and the next song is read
+  ahead while the current one plays.
 * Startup does not check that every saved path still exists.
 * Every operation that can block runs on a worker thread. The interface only
   ever reads a precomputed snapshot, so a slow share cannot stall a button.
@@ -405,7 +413,7 @@ elysian/
   host.py                  window creation, file drop, file association
   single_instance.py       hands a file to an already-running copy
   models/                  Track, Playlist
-  playback/engine.py       miniaudio wrapper
+  playback/engine.py       plays tracks from memory on miniaudio, gapless
   services/                tags, album art, waveform, library
   web/                     index.html, style.css, js/: the interface
 tests/                     unit tests (see Running the tests)
@@ -420,7 +428,6 @@ either one.
 MIT. See [LICENSE](LICENSE).
 
 Built with [pywebview](https://pywebview.flowrl.com/),
-[just_playback](https://github.com/cheofusi/just_playback),
 [miniaudio](https://github.com/irmen/pyminiaudio),
 [mutagen](https://mutagen.readthedocs.io/) and
 [Pillow](https://python-pillow.org/).
