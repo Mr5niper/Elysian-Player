@@ -1,6 +1,7 @@
 # Elysian Player
 
-<img width="1744" height="1458" alt="image" src="https://github.com/user-attachments/assets/a9d32038-6bf3-4953-a393-67d5f7e434e8" />
+<img width="1388" height="814" alt="image" src="https://github.com/user-attachments/assets/5c2de2de-fec5-4900-aa61-93e6846c904b" />
+
 
 A music player for Windows. The interface is drawn with WebView2, which already
 ships with Windows, so the whole thing stays a single executable of about forty
@@ -68,7 +69,7 @@ megabytes. Audio runs on miniaudio.
 
 ### Library
 
-<img width="2560" height="1600" alt="image" src="https://github.com/user-attachments/assets/71e5815f-eb48-4dd1-ae62-cc1ef5cab3cf" />
+<img width="1738" height="1510" alt="image" src="https://github.com/user-attachments/assets/38dc6417-3f35-4db2-9c74-618fc16d345e" />
 
 
 A second way to get at your music, separate from the playlist. Point it at
@@ -243,7 +244,8 @@ Double-click the cover or the waveform to swap the whole row into a live visuali
   <br>
 * **Melt** builds each frame by warping the one before it, so anything drawn into it gets dragged, spun or rippled into melting trails. It runs on the graphics card at close to the window's own resolution and up to 60 frames a second, with ten warp styles, seven palettes, eight waveform paths and eight shape sets, including polygons and stars that fly out from the middle. Each of those holds for a while on its own timer, then crossfades to the next. They come up in shuffled rounds, so every look gets a turn before any repeats, and the spinning warps are spread out between the calm ones. Movement follows the song's tempo: fast songs move faster and slow songs float, without jumping on every beat. Lines and shapes still react to the music directly. Without WebGL it falls back to a low-resolution version.
 
-  <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/8191fe45-e47c-4ad7-a630-c87df5606a3f" />
+  <img width="590" height="380" alt="image" src="https://github.com/user-attachments/assets/81bbd75f-b6e4-4159-9785-a5fa66b9efa7" />
+
 
 
 
