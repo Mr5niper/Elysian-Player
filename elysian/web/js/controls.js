@@ -400,6 +400,11 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); closeTagEditor(); }
     return;
   }
+  if (plsPickOpen()) {
+    // The new playlist picker owns the keyboard while it is up.
+    if (e.key === "Escape") { e.preventDefault(); plsClosePicker(); }
+    return;
+  }
   if (modalOpen()) {
     // The dialog owns the keyboard: Escape declines, and Enter or Space
     // activate whichever button holds focus (the browser default). Nothing

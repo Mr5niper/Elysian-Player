@@ -405,6 +405,13 @@ Reading tries UTF-8 first and falls back to the Windows code page, which is
 what older programs wrote plain `.m3u` files in. The encoding read is kept
 and used again for the save when every name still fits.
 
+A new playlist is saved through an in-app folder picker
+(`playlists_browse`, `playlists_make_folder`) rather than the Windows Save
+dialog, which cannot be kept to the library folders. Every path the picker
+lists, makes or saves into is checked against the library roots first
+(`_library_root_of` in `api.py`), and the folder last used is remembered in
+settings as `playlists_last_folder`.
+
 Dragging library tracks onto a playlist works by making the library's
 track rows draggable when pressed, so the views that draw those rows did
 not change.

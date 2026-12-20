@@ -309,6 +309,23 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
           <div id="plsdock-list"></div>
         </div>
         <div id="plsmenu" class="hidden"></div>
+        <div id="plspick" class="hidden">
+          <div id="plspick-box">
+            <div id="plspick-title">New playlist</div>
+            <label class="plspick-label" for="plspick-name">Name</label>
+            <input id="plspick-name" type="text" spellcheck="false">
+            <div class="plspick-label">Save in</div>
+            <div id="plspick-crumbs"></div>
+            <div id="plspick-list"></div>
+            <div id="plspick-err"></div>
+            <div id="plspick-buttons">
+              <button class="tbtn" id="plspick-newfolder">New Folder</button>
+              <span class="spacer"></span>
+              <button class="tbtn" id="plspick-ok">Create</button>
+              <button class="tbtn" id="plspick-cancel">Cancel</button>
+            </div>
+          </div>
+        </div>
 
         <div id="libempty">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
