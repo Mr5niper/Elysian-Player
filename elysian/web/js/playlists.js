@@ -78,7 +78,7 @@ function plsRenderList() {
     return `<div class="librow plsitem" data-i="${i}" title="${esc(it.path)}">
       <div class="n">${PLS_ICON}</div>
       <div class="t">${esc(it.name)}</div>
-      <div class="a">${fmtCount(it.count, "track", "tracks")}</div>
+      <div class="a">${it.count >= 0 ? fmtCount(it.count, "track", "tracks") : ""}</div>
       <div class="al">${esc(it.folder)}</div>
       <div class="d"></div></div>`;
   }).join("");

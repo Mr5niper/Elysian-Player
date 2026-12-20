@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -30,6 +31,9 @@ FOLDER_NAME = "Playlists"
 
 _EXTINF = re.compile(r"^#EXTINF:\s*(-?[\d.]+)\s*(?:[^,]*)?,(.*)$", re.IGNORECASE)
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+#: Folders listed at once when checking which entries still exist.
+CHECK_WORKERS = 16
 
 #: One writer at a time per process. Two quick edits from the page arrive
 #: on separate bridge threads, and the second must not interleave with the
@@ -118,8 +122,45 @@ def read(path):
         full = s if os.path.isabs(s) else os.path.join(base, s)
         full = pathutil.absolute(full)
         entries.append({"path": full, "title": title, "duration": seconds,
-                        "missing": not os.path.isfile(full), "stream": False})
+                        "missing": False, "stream": False})
+    mark_missing(entries)
     return entries, encoding
+
+
+def _names_in(folder):
+    try:
+        with os.scandir(folder) as it:
+            return {os.path.normcase(e.name) for e in it}
+    except OSError:
+        return None
+
+
+def mark_missing(entries) -> None:
+    """Set missing on every entry whose file does not exist.
+
+    One folder listing per folder, several at once, rather than a check per
+    entry: a playlist is mostly whole albums, so a few hundred songs sit in
+    a few dozen folders, and on a share each check is a round trip. A folder
+    that cannot be listed falls back to checking its entries one by one.
+    """
+    by_dir = {}
+    for e in entries:
+        if not e.get("stream"):
+            by_dir.setdefault(os.path.dirname(e["path"]), []).append(e)
+    if not by_dir:
+        return
+    folders = list(by_dir)
+    workers = max(1, min(CHECK_WORKERS, len(folders)))
+    with ThreadPoolExecutor(max_workers=workers,
+                            thread_name_prefix="elysian-plcheck") as pool:
+        listed = dict(zip(folders, pool.map(_names_in, folders)))
+    for folder, group in by_dir.items():
+        names = listed[folder]
+        for e in group:
+            if names is None:
+                e["missing"] = not os.path.isfile(e["path"])
+            else:
+                e["missing"] = os.path.normcase(os.path.basename(e["path"])) not in names
 
 
 def count(path) -> int:

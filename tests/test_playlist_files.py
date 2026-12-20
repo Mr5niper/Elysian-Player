@@ -78,5 +78,38 @@ class PlaylistFileTest(unittest.TestCase):
         self.assertEqual(lib.playlist_paths(), [])
 
 
+    def test_missing_is_checked_by_folder_listing_ignoring_case(self):
+        entries = [{"path": str(self.music / "Alb" / "ONE.mp3"), "stream": False},
+                   {"path": str(self.music / "Alb" / "nope.mp3"), "stream": False},
+                   {"path": str(self.music / "Gone" / "x.mp3"), "stream": False},
+                   {"path": "http://radio.example/live", "stream": True}]
+        pf.mark_missing(entries)
+        self.assertEqual([e.get("missing") for e in entries],
+                         [False, True, True, None])
+
+    def test_scan_records_counts_so_listing_reads_no_files(self):
+        (self.music / "a.m3u").write_text("Alb/one.mp3\nAlb/two.mp3\n")
+        lib = LibraryService(self.dir / "lib.db")
+        lib.add_root(str(self.music))
+        lib.rescan_all()
+        rows = lib.playlist_rows()
+        self.assertEqual([(Path(r["path"]).name, r["entries"]) for r in rows],
+                         [("a.m3u", 2)])
+        self.assertEqual(rows[0]["size"], (self.music / "a.m3u").stat().st_size)
+        # A complete rescan counts as having searched for playlists.
+        self.assertTrue(lib.playlists_searched())
+
+    def test_search_keeps_playlists_of_an_unreachable_folder(self):
+        (self.music / "a.m3u").write_text("Alb/one.mp3\n")
+        lib = LibraryService(self.dir / "lib.db")
+        lib.add_root(str(self.music))
+        lib.find_playlists()
+        moved = self.dir / "Elsewhere"
+        self.music.rename(moved)
+        lib.find_playlists()
+        self.assertEqual(len(lib.playlist_paths()), 1)
+        self.music = moved
+
+
 if __name__ == "__main__":
     unittest.main()

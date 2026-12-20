@@ -202,7 +202,8 @@ class Api:
         self._playlists_revision = 0
         self._playlists_lock = threading.Lock()
         self._playlists_searching = False
-        self._playlist_counts = {}
+        self._playlists_checking = False
+        self._playlists_checked_at = 0.0
         self._library_art_pending = set()
         # The tag editor. Unlike everything else the library owns, opening
         # or saving here means writing to the user's actual files, which is
@@ -2553,36 +2554,27 @@ class Api:
         with self._playlists_lock:
             self._playlists_revision += 1
 
-    def _playlist_count(self, path) -> int:
-        """Entry count, read again only when the file has changed."""
-        try:
-            st = os.stat(path)
-        except OSError:
-            return -1
-        stamp = (st.st_mtime, st.st_size)
-        with self._playlists_lock:
-            hit = self._playlist_counts.get(path)
-        if hit and hit[0] == stamp:
-            return hit[1]
-        try:
-            n = playlist_files.count(path)
-        except OSError:
-            return -1
-        with self._playlists_lock:
-            self._playlist_counts[path] = (stamp, n)
-        return n
-
     def _search_playlists(self) -> None:
         """Find playlists in a library indexed before they were recorded."""
         with self._playlists_lock:
             if self._playlists_searching:
                 return
             self._playlists_searching = True
+        last = [0.0]
+
+        def found():
+            # Shown as they turn up, at most a few times a second.
+            now = time.monotonic()
+            if now - last[0] >= 0.5:
+                last[0] = now
+                self._bump_playlists()
 
         def work():
+            started = time.monotonic()
             try:
-                found = self._library.find_playlists()
-                log.info("found %d playlist(s) in the library folders", found)
+                n = self._library.find_playlists(progress=found)
+                log.info("found %d playlist(s) in the library folders in %.1fs",
+                         n, time.monotonic() - started)
             except Exception:
                 log.exception("playlist search failed")
             finally:
@@ -2592,6 +2584,112 @@ class Api:
 
         threading.Thread(target=work, name="elysian-playlist-search",
                          daemon=True).start()
+
+    #: Seconds before opening the tab again checks the files again.
+    _PLAYLIST_RECHECK_S = 30.0
+
+    def _check_playlists(self, force=False) -> None:
+        """Bring the recorded playlists up to date with the files, in the
+        background.
+
+        The list the tab draws comes from the database, so it shows at once
+        however slow the share is. This then looks at every playlist file at
+        the same time, rather than one after another, and records any that
+        changed or disappeared since the last scan. Only a changed file is
+        read again.
+        """
+        with self._playlists_lock:
+            if self._playlists_checking:
+                return
+            if not force and (time.monotonic() - self._playlists_checked_at
+                              < self._PLAYLIST_RECHECK_S):
+                return
+            self._playlists_checking = True
+
+        def stat(path):
+            try:
+                st = os.stat(path)
+                return st.st_mtime, st.st_size
+            except FileNotFoundError:
+                return None
+            except OSError:
+                return "unknown"
+
+        def work():
+            started = time.monotonic()
+            changed = 0
+            try:
+                rows = self._library.playlist_rows()
+                if not rows:
+                    return
+                workers = max(1, min(16, len(rows)))
+                with ThreadPoolExecutor(max_workers=workers,
+                                        thread_name_prefix="elysian-plstat") as pool:
+                    stats = list(pool.map(stat, [r["path"] for r in rows]))
+                reachable = {}
+                for row, st in zip(rows, stats):
+                    path = row["path"]
+                    if st == "unknown":
+                        continue
+                    if st is None:
+                        # Gone, unless its whole library folder is out of
+                        # reach, which says nothing about the file.
+                        root = self._library_root_of(path)
+                        if root not in reachable:
+                            reachable[root] = bool(root) and os.path.isdir(root)
+                        if reachable[root]:
+                            self._library.forget_playlist(path)
+                            changed += 1
+                        continue
+                    mtime, size = st
+                    if (int(row["size"] if row["size"] is not None else -1) == size
+                            and abs(float(row["mtime"] or 0) - mtime) < 1e-4
+                            and int(row["entries"] if row["entries"] is not None else -1) >= 0):
+                        continue
+                    try:
+                        n = playlist_files.count(path)
+                    except OSError:
+                        n = -1
+                    self._library.set_playlist_info(path, mtime, size, n)
+                    changed += 1
+            except Exception:
+                log.exception("playlist check failed")
+            finally:
+                with self._playlists_lock:
+                    self._playlists_checking = False
+                    self._playlists_checked_at = time.monotonic()
+                if changed:
+                    self._bump_playlists()
+                log.info("checked playlists in %.2fs, %d changed",
+                         time.monotonic() - started, changed)
+
+        threading.Thread(target=work, name="elysian-playlist-check",
+                         daemon=True).start()
+
+    def _playlists_background(self) -> None:
+        """Startup: search for playlists if that has never been done, and
+        check the recorded ones, so the tab is current before it is opened."""
+        if not self._library.get_roots():
+            return
+        if not self._library.playlists_searched():
+            self._search_playlists()
+        self._check_playlists(force=True)
+
+    def _record_playlist(self, path, entries=None) -> None:
+        """Update the database for a playlist this app just wrote, renamed
+        or created: one stat of the file, and its count when not given."""
+        if not self._library_root_of(path):
+            return
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        if entries is None:
+            try:
+                entries = playlist_files.count(path)
+            except OSError:
+                entries = -1
+        self._library.set_playlist_info(path, st.st_mtime, st.st_size, entries)
 
     def _library_root_of(self, path) -> str:
         """The library folder this path is in (or is), or "" if none.
@@ -2654,32 +2752,38 @@ class Api:
         return f"{artist} - {title}" if artist and title else (title or artist)
 
     def _write_playlist(self, path, entries, encoding="utf-8") -> None:
-        playlist_files.write(path, [
+        rows = [
             {"path": str(e.get("path") or ""),
              "title": self._extinf_title(e),
              "duration": e.get("duration") or 0,
              "stream": bool(e.get("stream"))}
             for e in (entries or []) if isinstance(e, dict)
-        ], encoding)
-        with self._playlists_lock:
-            self._playlist_counts.pop(pathutil.absolute(path), None)
+        ]
+        playlist_files.write(path, rows, encoding)
+        self._record_playlist(path, sum(1 for r in rows if r["path"]))
 
     def playlists_list(self) -> dict:
-        """Every playlist file in the library folders, by name."""
-        if not self._library.playlists_searched() and self._library.get_roots():
+        """Every playlist file in the library folders, by name.
+
+        Answered from the database alone, with no file touched, the same
+        way the other tabs are; the files are checked in the background
+        afterwards and the tab told if anything changed.
+        """
+        roots = self._library.get_roots()
+        if roots and not self._library.playlists_searched():
             self._search_playlists()
+        self._check_playlists()
         items = []
-        for path in self._library.playlist_paths():
-            n = self._playlist_count(path)
-            if n < 0:
-                continue   # gone since the last scan
+        for row in self._library.playlist_rows():
+            path = row["path"]
+            n = row["entries"]
             items.append({"path": path,
                           "name": playlist_files.display_name(path),
                           "folder": os.path.dirname(path),
-                          "count": n})
+                          "count": -1 if n is None else int(n)})
         items.sort(key=lambda it: (it["name"].lower(), it["folder"].lower()))
         return {"items": items, "searching": self._playlists_searching,
-                "folder": self._playlists_folder(),
+                "folder": roots[0] if roots else "",
                 "revision": self._playlists_revision}
 
     def playlists_open(self, path) -> dict:
@@ -2805,7 +2909,6 @@ class Api:
         except OSError as exc:
             return {"error": f"Could not create the playlist: {exc.strerror or exc}"}
         self._post("playlists_note_folder", pathutil.absolute(folder))
-        self._library.add_playlist(path)
         self._bump_playlists()
         name = playlist_files.display_name(path)
         if paths:
@@ -2829,8 +2932,12 @@ class Api:
             os.rename(path, target)
         except OSError as exc:
             return {"error": f"Could not rename: {exc.strerror or exc}"}
+        want = pathutil.key(path)
+        kept = next((r["entries"] for r in self._library.playlist_rows()
+                     if pathutil.key(r["path"]) == want), None)
         self._library.forget_playlist(path)
-        self._library.add_playlist(target)
+        # Same contents, so its count carries over rather than being read.
+        self._record_playlist(target, kept if kept is not None and kept >= 0 else None)
         self._bump_playlists()
         return {"path": target, "name": stem}
 
@@ -3243,6 +3350,7 @@ class Api:
         except Exception:
             log.exception("could not apply the last tag results")
         self._save_session()
+        self._library.stop_finding()
         self._scanner.shutdown()
         self._engine.close()
 
@@ -3361,6 +3469,10 @@ class Api:
         # bind thread while _rebuild_snapshot was iterating it. The queue is
         # FIFO, so restore still lands before any open_paths posted after it.
         self._post("restore_session")
+        # Like the other tabs, the Playlists tab is brought up to date at
+        # startup rather than on first visit. Its own threads, and only a
+        # few file checks unless the library has never been searched.
+        self._playlists_background()
 
     def initial_theme_color(self) -> str:
         """The saved theme color, read directly rather than through a
