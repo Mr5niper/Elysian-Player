@@ -564,6 +564,11 @@ $("plstracks").addEventListener("dragover", (e) => {
 $("plstracks").addEventListener("drop", (e) => {
   if (!plsDragUids) return;
   e.preventDefault();
+  // Stopped here, like the queue's own reorder: pywebview listens for
+  // drops on the document (for files from Explorer) and serializes the
+  // whole page for every one it sees, which on a large library froze the
+  // app for about a minute per drag.
+  e.stopPropagation();
   const t = plsDropTarget(e);
   const uids = plsDragUids;
   plsDragUids = null;
@@ -645,6 +650,7 @@ $("plsdock").addEventListener("dragleave", (e) => {
 $("plsdock").addEventListener("drop", (e) => {
   if (!plsDragPaths) return;
   e.preventDefault();
+  e.stopPropagation();   // see the reorder drop above
   const item = e.target.closest(".plsdock-item");
   const paths = plsDragPaths;
   plsDragPaths = null;
