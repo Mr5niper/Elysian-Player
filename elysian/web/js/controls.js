@@ -400,6 +400,11 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); closeTagEditor(); }
     return;
   }
+  if (plsPickOpen()) {
+    // The new playlist picker owns the keyboard while it is up.
+    if (e.key === "Escape") { e.preventDefault(); plsClosePicker(); }
+    return;
+  }
   if (modalOpen()) {
     // The dialog owns the keyboard: Escape declines, and Enter or Space
     // activate whichever button holds focus (the browser default). Nothing
@@ -437,7 +442,12 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     intent.clearPlaylist();
   }
+  else if (k === "Delete" && plsEditorActive()) { plsRemoveSelected(); }
   else if (k === "Delete") { intent.removeSelected(); }
+  else if (e.ctrlKey && (k === "a" || k === "A") && plsEditorActive()) {
+    e.preventDefault();
+    plsSelectAll();
+  }
   else if (k === "Enter") {
     /* Enter is also the default activation key for whatever control has
        keyboard focus. Tabbing to Shuffle and pressing Enter used to both

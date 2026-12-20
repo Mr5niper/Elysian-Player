@@ -25,6 +25,7 @@ from .playback.engine import PlaybackEngine, PlaybackError
 from .services import settings as settings_store
 from .services.art import ArtProvider, prepare_embed_jpeg, read_full_source_bytes
 from .services.library import LibraryService
+from .services import playlists as playlist_files
 from .services.scanner import MetadataScanner, apply_metadata
 from .services.tag_editor import write_many as _write_tags
 from .services.tag_editor import write_art_many as _write_art_tags
@@ -193,6 +194,16 @@ class Api:
         # one's query happens to finish first.
         self._library_view_intent_seq = 0
         self._library_detail_gen = 0
+        # Playlist files in the library folders (the Library's Playlists
+        # tab). The page asks for these directly rather than through the
+        # worker: each call is a file read on a thread of its own, and none
+        # of it touches transport. The revision tells the page the list
+        # itself changed, after a scan or the first search for playlists.
+        self._playlists_revision = 0
+        self._playlists_lock = threading.Lock()
+        self._playlists_searching = False
+        self._playlists_checking = False
+        self._playlists_checked_at = 0.0
         self._library_art_pending = set()
         # The tag editor. Unlike everything else the library owns, opening
         # or saving here means writing to the user's actual files, which is
@@ -248,7 +259,7 @@ class Api:
             "library_revision": 0, "library_browser_revision": 0,
             "library_detail_revision": 0, "library_art_revision": 0,
             "library_scanning": False,
-            "library_editor_revision": 0,
+            "library_editor_revision": 0, "playlists_revision": 0,
             "play_context_source": "playlist", "play_context_kind": "",
             "play_context_title": "", "current_path": "",
         }
@@ -303,7 +314,9 @@ class Api:
                         log.exception("queued command failed")
             try:
                 self._drain_scanner()
+                self._take_gapless_switches()
                 self._advance_if_finished()
+                self._queue_next_for_gapless()
                 with self._lock:
                     track = self._playlist.by_id(self._current_id)
                 self._ensure_art(track)
@@ -502,8 +515,8 @@ class Api:
             # track.length (from tags, corrected at scan time for a VBR
             # file with no Xing/VBRI header - see scanner.py's
             # read_metadata) is preferred over the engine's own duration
-            # property here: just_playback/miniaudio uses a similar fast
-            # estimate internally and is wrong for exactly the same
+            # property here: miniaudio uses a similar fast estimate
+            # internally and is wrong for exactly the same
             # files, confirmed directly against a real one (reported
             # roughly six and a half times too long, the same failure
             # mode as the tag reader, not merely a rounding difference).
@@ -537,6 +550,7 @@ class Api:
                 "library_art_revision": self._library_art_revision,
                 "library_scanning": self._library_scanning,
                 "library_editor_revision": self._library_editor_revision,
+                "playlists_revision": self._playlists_revision,
                 "play_context_source": self._play_context["source"],
                 "play_context_kind": self._play_context["kind"],
                 "play_context_title": self._play_context["title"],
@@ -955,7 +969,9 @@ class Api:
             self._post("status", "Playlist is empty")
             return False
         result = self._file_dialog(
-            webview.SAVE_DIALOG, save_filename="playlist.m3u")
+            webview.SAVE_DIALOG, save_filename="playlist.m3u",
+            file_types=("M3U playlist (*.m3u)", "M3U8 playlist (*.m3u8)",
+                        "All files (*.*)"))
         if not result:
             return False
         path = result if isinstance(result, str) else result[0]
@@ -1092,6 +1108,12 @@ class Api:
         except PlaybackError as exc:
             self._set_status(f"Cannot play {os.path.basename(track.path)}: {exc}")
             return False
+        self._became_current(int(track_id), track)
+        return True
+
+    def _became_current(self, track_id: int, track) -> None:
+        """Bookkeeping for a track that is now the one playing, whether it
+        was started directly or took over gaplessly from the last one."""
         self._current_id = int(track_id)
         self._scan_one(self._current_id)
         if not track.scanned or not track.length:
@@ -1107,7 +1129,6 @@ class Api:
             self._history.append(self._current_id)
             del self._history[:-200]
         self._bump()
-        return True
 
     def _do_toggle_play(self) -> None:
         if not len(self._playlist):
@@ -1234,6 +1255,68 @@ class Api:
             self._engine.stop()
             self._do_next_track(auto=True)
 
+    def _peek_next_id(self) -> int | None:
+        """What _next_id(auto=True) would pick, without drawing it.
+
+        For shuffle that is the end of the bag (where _next_id pops from);
+        once the bag is empty the next pick needs a fresh shuffle, so
+        nothing is queued and that one change of track has a normal gap.
+        """
+        if self._repeat == "one":
+            return self._current_id
+        if self._shuffle:
+            for candidate in reversed(self._shuffle_bag):
+                if self._playlist.index_of(candidate) >= 0:
+                    return candidate
+            return None
+        index = self._playlist.index_of(self._current_id)
+        if index < 0:
+            return None
+        if index + 1 < len(self._playlist):
+            return self._playlist.id_at(index + 1)
+        if self._repeat == "all" and len(self._playlist):
+            return self._playlist.id_at(0)
+        return None
+
+    def _queue_next_for_gapless(self) -> None:
+        """Keep the engine's read-ahead pointed at whatever plays next.
+
+        Runs every worker pass, so reordering, shuffle and repeat changes
+        are picked up straight away; the engine ignores a repeat of what it
+        already has. It starts reading as soon as a track starts, so even a
+        slow share has the whole track to get the next one in.
+        """
+        if self._current_id < 0 or not self._engine.active:
+            self._engine.set_next(None)
+            return
+        if self._engine.switch_pending():
+            # The engine has already moved on; until that is heard and
+            # picked up, _current_id still names the track before, so
+            # peeking now would queue the track that just started.
+            return
+        nxt = self._peek_next_id()
+        track = self._playlist.by_id(nxt) if nxt is not None else None
+        if track is None:
+            self._engine.set_next(None)
+            return
+        self._engine.set_next(track.path, int(nxt))
+
+    def _take_gapless_switches(self) -> None:
+        """Catch up with tracks the engine moved on to by itself."""
+        for token in self._engine.pop_switches():
+            track = self._playlist.by_id(token) if token is not None else None
+            if track is None:
+                continue
+            # The same state change _do_next_track(auto=True) makes, minus
+            # starting the audio, which is already playing.
+            self._resume_id = -1
+            self._resume_at = 0.0
+            if self._shuffle and token != self._current_id:
+                while self._shuffle_bag:
+                    if self._shuffle_bag.pop() == token:
+                        break
+            self._became_current(token, track)
+
     def _next_id(self, auto: bool) -> int | None:
         if self._shuffle:
             if not self._shuffle_bag:
@@ -1335,6 +1418,7 @@ class Api:
 
     def _do_library_remove_root(self, path) -> None:
         removed = self._library.remove_root(path)
+        self._bump_playlists()
         self._forget_art_misses()
         self._set_status(f"Removed {removed} track(s) from the library")
         self._bump_library()
@@ -1388,6 +1472,7 @@ class Api:
             self._library_refresh_at = now
             self._forget_art_misses()
             self._library_revision += 1
+            self._bump_playlists()
             self._refresh_library_summary()
             self._do_library_browser(
                 self._library_browser.get("view", "albums"),
@@ -1408,6 +1493,7 @@ class Api:
         else:
             self._set_status(f"Library up to date, {scanned} tracks")
         self._bump_library()
+        self._bump_playlists()
         self._refresh_library_summary()
         self._do_library_browser(
             self._library_browser.get("view", "albums"),
@@ -2268,6 +2354,8 @@ class Api:
         # The tab the library was left on. Saved when a browse result lands,
         # but nothing read it back, so the frontend always opened on albums.
         data["view"] = self._settings.get("library_view", "albums")
+        if self._settings.get("library_playlists_open", False):
+            data["view"] = "playlists"
         return data
 
     def library_get_browser(self) -> dict:
@@ -2454,6 +2542,449 @@ class Api:
             "saved": int(src.get("saved", 0) or 0),
             "failed": int(src.get("failed", 0) or 0),
         }
+
+    # ---- library: playlist files ---------------------------------------
+    #
+    # Called straight from the page and answered on the bridge thread that
+    # carried the call, since each is a file read or write the page waits
+    # on anyway. None of them touches the playback queue or the engine.
+
+    def _bump_playlists(self) -> None:
+        # Bumped from the worker and from bridge threads alike.
+        with self._playlists_lock:
+            self._playlists_revision += 1
+
+    def _search_playlists(self) -> None:
+        """Find playlists in a library indexed before they were recorded."""
+        with self._playlists_lock:
+            if self._playlists_searching:
+                return
+            self._playlists_searching = True
+        last = [0.0]
+
+        def found():
+            # Shown as they turn up, at most a few times a second.
+            now = time.monotonic()
+            if now - last[0] >= 0.5:
+                last[0] = now
+                self._bump_playlists()
+
+        def work():
+            started = time.monotonic()
+            try:
+                n = self._library.find_playlists(progress=found)
+                log.info("found %d playlist(s) in the library folders in %.1fs",
+                         n, time.monotonic() - started)
+            except Exception:
+                log.exception("playlist search failed")
+            finally:
+                with self._playlists_lock:
+                    self._playlists_searching = False
+                self._bump_playlists()
+
+        threading.Thread(target=work, name="elysian-playlist-search",
+                         daemon=True).start()
+
+    #: Seconds before opening the tab again checks the files again.
+    _PLAYLIST_RECHECK_S = 30.0
+
+    def _check_playlists(self, force=False) -> None:
+        """Bring the recorded playlists up to date with the files, in the
+        background.
+
+        The list the tab draws comes from the database, so it shows at once
+        however slow the share is. This then looks at every playlist file at
+        the same time, rather than one after another, and records any that
+        changed or disappeared since the last scan. Only a changed file is
+        read again.
+        """
+        with self._playlists_lock:
+            if self._playlists_checking:
+                return
+            if not force and (time.monotonic() - self._playlists_checked_at
+                              < self._PLAYLIST_RECHECK_S):
+                return
+            self._playlists_checking = True
+
+        def stat(path):
+            try:
+                st = os.stat(path)
+                return st.st_mtime, st.st_size
+            except FileNotFoundError:
+                return None
+            except OSError:
+                return "unknown"
+
+        def work():
+            started = time.monotonic()
+            changed = 0
+            try:
+                rows = self._library.playlist_rows()
+                if not rows:
+                    return
+                workers = max(1, min(16, len(rows)))
+                with ThreadPoolExecutor(max_workers=workers,
+                                        thread_name_prefix="elysian-plstat") as pool:
+                    stats = list(pool.map(stat, [r["path"] for r in rows]))
+                reachable = {}
+                for row, st in zip(rows, stats):
+                    path = row["path"]
+                    if st == "unknown":
+                        continue
+                    if st is None:
+                        # Gone, unless its whole library folder is out of
+                        # reach, which says nothing about the file.
+                        root = self._library_root_of(path)
+                        if root not in reachable:
+                            reachable[root] = bool(root) and os.path.isdir(root)
+                        if reachable[root]:
+                            self._library.forget_playlist(path)
+                            changed += 1
+                        continue
+                    mtime, size = st
+                    if (int(row["size"] if row["size"] is not None else -1) == size
+                            and abs(float(row["mtime"] or 0) - mtime) < 1e-4
+                            and int(row["entries"] if row["entries"] is not None else -1) >= 0):
+                        continue
+                    try:
+                        n = playlist_files.count(path)
+                    except OSError:
+                        n = -1
+                    self._library.set_playlist_info(path, mtime, size, n)
+                    changed += 1
+            except Exception:
+                log.exception("playlist check failed")
+            finally:
+                with self._playlists_lock:
+                    self._playlists_checking = False
+                    self._playlists_checked_at = time.monotonic()
+                if changed:
+                    self._bump_playlists()
+                log.info("checked playlists in %.2fs, %d changed",
+                         time.monotonic() - started, changed)
+
+        threading.Thread(target=work, name="elysian-playlist-check",
+                         daemon=True).start()
+
+    def _playlists_background(self) -> None:
+        """Startup: search for playlists if that has never been done, and
+        check the recorded ones, so the tab is current before it is opened."""
+        if not self._library.get_roots():
+            return
+        if not self._library.playlists_searched():
+            self._search_playlists()
+        self._check_playlists(force=True)
+
+    def _record_playlist(self, path, entries=None) -> None:
+        """Update the database for a playlist this app just wrote, renamed
+        or created: one stat of the file, and its count when not given."""
+        if not self._library_root_of(path):
+            return
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        if entries is None:
+            try:
+                entries = playlist_files.count(path)
+            except OSError:
+                entries = -1
+        self._library.set_playlist_info(path, st.st_mtime, st.st_size, entries)
+
+    def _library_root_of(self, path) -> str:
+        """The library folder this path is in (or is), or "" if none.
+
+        Everything the folder picker shows or creates goes through this,
+        so nothing outside the library folders can be listed or written.
+        """
+        if not path:
+            return ""
+        want = pathutil.key(path)
+        for root in self._library.get_roots():
+            rkey = pathutil.key(root)
+            if want == rkey or want.startswith(rkey.rstrip("\\/") + os.sep):
+                return root
+        return ""
+
+    def _playlists_folder(self) -> str:
+        """Where the folder picker opens: the folder last used for a new
+        playlist while it still exists in the library, otherwise the
+        Playlists folder of the first library folder if there is one,
+        otherwise that library folder itself."""
+        last = str(self._settings.get("playlists_last_folder") or "")
+        if last and self._library_root_of(last) and os.path.isdir(last):
+            return pathutil.absolute(last)
+        roots = self._library.get_roots()
+        if not roots:
+            return ""
+        made = os.path.join(roots[0], playlist_files.FOLDER_NAME)
+        return pathutil.absolute(made if os.path.isdir(made) else roots[0])
+
+    def _known_playlist(self, path) -> str:
+        """The stored spelling of a playlist the library knows, or ""."""
+        want = pathutil.key(path)
+        for p in self._library.playlist_paths():
+            if pathutil.key(p) == want:
+                return p
+        return ""
+
+    def _playlist_entries_for(self, paths) -> list:
+        """Entries for audio files, with what the library knows about them."""
+        wanted = [str(p) for p in (paths or []) if p]
+        info = self._library.lookup(wanted)
+        out = []
+        for p in wanted:
+            meta = info.get(p) or {}
+            out.append({
+                "path": pathutil.absolute(p),
+                "title": meta.get("title") or Path(p).stem,
+                "artist": meta.get("artist", ""),
+                "album": meta.get("album", ""),
+                "duration": float(meta.get("length", 0.0) or 0.0),
+                "missing": False, "stream": False,
+            })
+        return out
+
+    @staticmethod
+    def _extinf_title(e) -> str:
+        artist = str(e.get("artist") or "").strip()
+        title = str(e.get("title") or "").strip()
+        return f"{artist} - {title}" if artist and title else (title or artist)
+
+    def _write_playlist(self, path, entries, encoding="utf-8") -> None:
+        rows = [
+            {"path": str(e.get("path") or ""),
+             "title": self._extinf_title(e),
+             "duration": e.get("duration") or 0,
+             "stream": bool(e.get("stream"))}
+            for e in (entries or []) if isinstance(e, dict)
+        ]
+        playlist_files.write(path, rows, encoding)
+        self._record_playlist(path, sum(1 for r in rows if r["path"]))
+
+    def playlists_list(self) -> dict:
+        """Every playlist file in the library folders, by name.
+
+        Answered from the database alone, with no file touched, the same
+        way the other tabs are; the files are checked in the background
+        afterwards and the tab told if anything changed.
+        """
+        roots = self._library.get_roots()
+        if roots and not self._library.playlists_searched():
+            self._search_playlists()
+        self._check_playlists()
+        items = []
+        for row in self._library.playlist_rows():
+            path = row["path"]
+            n = row["entries"]
+            items.append({"path": path,
+                          "name": playlist_files.display_name(path),
+                          "folder": os.path.dirname(path),
+                          "count": -1 if n is None else int(n)})
+        items.sort(key=lambda it: (it["name"].lower(), it["folder"].lower()))
+        return {"items": items, "searching": self._playlists_searching,
+                "folder": roots[0] if roots else "",
+                "revision": self._playlists_revision}
+
+    def playlists_open(self, path) -> dict:
+        """One playlist's entries, filled in from the library where it can."""
+        path = pathutil.absolute(str(path or ""))
+        try:
+            entries, encoding = playlist_files.read(path)
+        except OSError as exc:
+            return {"error": f"Could not open {Path(path).name}: {exc.strerror or exc}"}
+        info = self._library.lookup(
+            [e["path"] for e in entries if not e["stream"]])
+        for e in entries:
+            meta = info.get(e["path"]) if not e["stream"] else None
+            if meta:
+                e["title"] = meta.get("title") or Path(e["path"]).stem
+                e["artist"] = meta.get("artist", "")
+                e["album"] = meta.get("album", "")
+                e["duration"] = float(meta.get("length", 0.0) or e["duration"])
+            else:
+                # Not in the library: keep what the playlist itself said,
+                # which for most programs is "Artist - Title".
+                said = e["title"]
+                artist, sep, title = said.partition(" - ")
+                if sep and artist and title:
+                    e["artist"], e["title"] = artist.strip(), title.strip()
+                else:
+                    e["artist"] = ""
+                    e["title"] = said or (e["path"] if e["stream"]
+                                          else Path(e["path"]).stem)
+                e["album"] = ""
+        return {"path": path, "name": playlist_files.display_name(path),
+                "folder": os.path.dirname(path), "encoding": encoding,
+                "entries": entries}
+
+    def playlists_save(self, path, entries, encoding="utf-8") -> dict:
+        """Rewrite a playlist with the page's entries, in the page's order."""
+        path = pathutil.absolute(str(path or ""))
+        if not playlist_files.is_playlist(path):
+            return {"error": "Not a playlist file"}
+        try:
+            self._write_playlist(path, list(entries or []), str(encoding or "utf-8"))
+        except OSError as exc:
+            return {"error": f"Could not save {Path(path).name}: {exc.strerror or exc}"}
+        return {"ok": True}
+
+    def playlists_browse(self, path="") -> dict:
+        """One folder's subfolders, for the picker a new playlist is saved
+        with. No path, or one outside the library, lists the library
+        folders themselves."""
+        roots = self._library.get_roots()
+        path = str(path or "")
+        root = self._library_root_of(path)
+        if not root:
+            return {"path": "", "crumbs": [], "playlists": [],
+                    "folders": [{"name": r, "path": pathutil.absolute(r)}
+                                for r in roots]}
+        path = pathutil.absolute(path)
+        folders, lists = [], []
+        try:
+            for entry in os.scandir(path):
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.name.startswith((".", "$")):
+                            folders.append({"name": entry.name,
+                                            "path": pathutil.absolute(entry.path)})
+                    elif playlist_files.is_playlist(entry.name):
+                        lists.append(entry.name)
+                except OSError:
+                    continue
+        except OSError as exc:
+            return {"error": f"Could not open {path}: {exc.strerror or exc}"}
+        folders.sort(key=lambda f: f["name"].lower())
+        lists.sort(key=str.lower)
+        # The trail back up to the library folder, which is shown whole.
+        root = pathutil.absolute(root)
+        crumbs = []
+        here = path
+        while True:
+            crumbs.append({"name": here if pathutil.same(here, root)
+                           else os.path.basename(here), "path": here})
+            if pathutil.same(here, root):
+                break
+            parent = os.path.dirname(here)
+            if parent == here:
+                break
+            here = parent
+        crumbs.reverse()
+        return {"path": path, "crumbs": crumbs, "folders": folders,
+                "playlists": lists}
+
+    def playlists_make_folder(self, parent, name) -> dict:
+        parent = str(parent or "")
+        if not self._library_root_of(parent):
+            return {"error": "Folders can only be made inside the library folders"}
+        stem = playlist_files.clean_name(name)
+        if not stem:
+            return {"error": "That name cannot be used for a folder"}
+        target = pathutil.absolute(os.path.join(parent, stem))
+        if os.path.exists(target):
+            return {"error": f"There is already a folder called {stem}"}
+        try:
+            os.mkdir(target)
+        except OSError as exc:
+            return {"error": f"Could not make the folder: {exc.strerror or exc}"}
+        return {"path": target, "name": stem}
+
+    def playlists_default_folder(self) -> str:
+        return self._playlists_folder()
+
+    def playlists_create(self, name, paths=None, folder="") -> dict:
+        """A new playlist in a folder inside the library."""
+        folder = str(folder or "") or self._playlists_folder()
+        if not folder:
+            return {"error": "Add a library folder first"}
+        if not self._library_root_of(folder):
+            return {"error": "Playlists can only be saved inside the library folders"}
+        if not playlist_files.clean_name(name):
+            return {"error": "That name cannot be used for a file"}
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = playlist_files.unique_path(folder, name)
+            self._write_playlist(path, self._playlist_entries_for(paths))
+        except OSError as exc:
+            return {"error": f"Could not create the playlist: {exc.strerror or exc}"}
+        self._post("playlists_note_folder", pathutil.absolute(folder))
+        self._bump_playlists()
+        name = playlist_files.display_name(path)
+        if paths:
+            self._post("playlists_status", f"Created {name}")
+        return {"path": path, "name": name}
+
+    def playlists_rename(self, path, name) -> dict:
+        path = pathutil.absolute(str(path or ""))
+        stem = playlist_files.clean_name(name)
+        if not stem:
+            return {"error": "That name cannot be used for a file"}
+        ext = os.path.splitext(path)[1]
+        target = pathutil.absolute(os.path.join(os.path.dirname(path), stem + ext))
+        if target == path:
+            return {"path": path, "name": stem}
+        # A change of case only is still a rename on Windows, where the
+        # target "exists" because it is the same file.
+        if os.path.exists(target) and not pathutil.same(target, path):
+            return {"error": f"There is already a playlist called {stem}"}
+        try:
+            os.rename(path, target)
+        except OSError as exc:
+            return {"error": f"Could not rename: {exc.strerror or exc}"}
+        want = pathutil.key(path)
+        kept = next((r["entries"] for r in self._library.playlist_rows()
+                     if pathutil.key(r["path"]) == want), None)
+        self._library.forget_playlist(path)
+        # Same contents, so its count carries over rather than being read.
+        self._record_playlist(target, kept if kept is not None and kept >= 0 else None)
+        self._bump_playlists()
+        return {"path": target, "name": stem}
+
+    def playlists_delete(self, path) -> dict:
+        path = pathutil.absolute(str(path or ""))
+        if not playlist_files.is_playlist(path) or not self._known_playlist(path):
+            return {"error": "Not a playlist in the library"}
+        try:
+            playlist_files.trash(path)
+        except OSError as exc:
+            return {"error": f"Could not delete: {exc}"}
+        self._library.forget_playlist(path)
+        self._bump_playlists()
+        return {"ok": True}
+
+    def playlists_add(self, path, paths) -> dict:
+        """Append audio files to the end of a playlist."""
+        path = pathutil.absolute(str(path or ""))
+        opened = self.playlists_open(path)
+        if opened.get("error"):
+            return opened
+        added = self._playlist_entries_for(paths)
+        try:
+            self._write_playlist(path, opened["entries"] + added,
+                                 opened.get("encoding", "utf-8"))
+        except OSError as exc:
+            return {"error": f"Could not save {Path(path).name}: {exc.strerror or exc}"}
+        self._post("playlists_status",
+                   f"Added {len(added)} track(s) to {opened['name']}")
+        return {"ok": True, "added": len(added), "name": opened["name"]}
+
+    def playlists_note_open(self, on) -> None:
+        """Whether the Library was last left on its Playlists tab."""
+        self._post("playlists_note_open", bool(on))
+
+    def _do_playlists_note_folder(self, folder) -> None:
+        self._settings["playlists_last_folder"] = str(folder)
+        settings_store.save(self._settings)
+
+    def _do_playlists_status(self, text) -> None:
+        self._set_status(str(text))
+
+    def _do_playlists_note_open(self, on) -> None:
+        if bool(self._settings.get("library_playlists_open", False)) == bool(on):
+            return
+        self._settings["library_playlists_open"] = bool(on)
+        settings_store.save(self._settings)
 
     # ---- bridge: enqueue and return immediately -------------------------
     # Each of these can touch a file on a network share, so none of them may
@@ -2710,21 +3241,13 @@ class Api:
                     # there was no file loaded into it at all: duration
                     # read 0 (nothing to report), position read 0
                     # (regardless of what was actually saved), and seeking
-                    # silently did nothing - confirmed directly against the
-                    # backend, not assumed: seek() on a stream that was
-                    # only ever load_file()'d, never played, does not raise
-                    # anything, it just does not move curr_pos either,
-                    # matching the guard already in PlaybackEngine.seek()
-                    # rather than fighting it. play() -> seek() -> pause()
-                    # in immediate succession (confirmed under 15ms) is
-                    # what actually starting the audio device and then
-                    # instantly pausing it looks like from the outside -
-                    # a track correctly shown paused at its saved position,
-                    # exactly as if Play had already been pressed once and
-                    # then paused again, without ever audibly starting.
+                    # silently did nothing. Loading it paused at the saved
+                    # position shows the track exactly as if Play had been
+                    # pressed once and then paused, without the audio
+                    # device ever starting.
                     try:
-                        self._engine.play(track.path, self._resume_at)
-                        self._engine.pause()
+                        self._engine.play(track.path, self._resume_at,
+                                          paused=True)
                     except PlaybackError:
                         log.warning("could not preload %s to resume",
                                    track.path, exc_info=True)
@@ -2810,7 +3333,8 @@ class Api:
         "library_add_root", "library_remove_root",
         "restore_session", "remove", "reorder", "add_batch",
         "set_volume", "toggle_shuffle", "cycle_repeat", "set_theme_color",
-        "save_m3u", "library_note_view",
+        "save_m3u", "library_note_view", "playlists_note_open",
+        "playlists_note_folder",
         "clear_playlist", "library_play_context",
     })
 
@@ -2826,8 +3350,9 @@ class Api:
         except Exception:
             log.exception("could not apply the last tag results")
         self._save_session()
+        self._library.stop_finding()
         self._scanner.shutdown()
-        self._engine.stop()
+        self._engine.close()
 
     def _flush_persisted(self) -> None:
         """Apply queued changes the worker never got to.
@@ -2882,6 +3407,10 @@ class Api:
         "library_open_editor", "library_close_editor",
         "library_save_editor", "library_get_editor_state",
         "paste_image_from_clipboard", "copy_image_to_clipboard",
+        "playlists_list", "playlists_open", "playlists_save",
+        "playlists_create", "playlists_rename", "playlists_delete",
+        "playlists_add", "playlists_note_open", "playlists_browse",
+        "playlists_make_folder", "playlists_default_folder",
         "js_log",
     })
 
@@ -2940,6 +3469,10 @@ class Api:
         # bind thread while _rebuild_snapshot was iterating it. The queue is
         # FIFO, so restore still lands before any open_paths posted after it.
         self._post("restore_session")
+        # Like the other tabs, the Playlists tab is brought up to date at
+        # startup rather than on first visit. Its own threads, and only a
+        # few file checks unless the library has never been searched.
+        self._playlists_background()
 
     def initial_theme_color(self) -> str:
         """The saved theme color, read directly rather than through a

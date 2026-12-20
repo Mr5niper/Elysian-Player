@@ -56,7 +56,8 @@ snapshot directly instead of re-querying the backend, so it's a visit, not a
 reload. A snapshot is invalidated, forcing a fresh query on next visit, when
 the library index actually changes underneath it: a rescan, a root removed,
 a tag edit that changes grouping. An active filter always bypasses the cached
-snapshot, since the cache may not reflect it.
+snapshot, since the cache may not reflect it. The Playlists tab works
+differently; see [Playlist files](#playlist-files).
 
 Restoring from that local snapshot still calls `library_note_view` before
 returning, even though it skips the backend round trip for the data itself.
@@ -128,19 +129,41 @@ the last scan happened to see, and refreshes the index for those exact files
 as a side effect of that same read. Saving compares the fresh read against
 what is already indexed and writes only the rows that actually changed.
 
-Saving tags on the file currently loaded for playback needs the engine to
-actually let go of it first, and pausing or stopping playback is not
-enough for that: the decoder underneath keeps the file open regardless of
-playback state, confirmed directly against the backend's own file
-descriptor rather than assumed from the Python-level API looking like it
-should have released it. The only thing that releases a file at all is
-loading a different one over it, which is why `PlaybackEngine.release_file()`
-exists separately from `stop()` - it points the engine at a tiny silent
-file generated on the fly, forcing the previous one closed without playing
-anything audible, then the save flow reloads and resumes the original
-track at its saved position once the write finishes. Anything that
-touches playback state around a tag save should call `release_file()`,
-not `stop()`; `stop()` alone will silently leave the file locked.
+Saving tags on the file currently playing stops it first with
+`PlaybackEngine.release_file()`, then the save flow reloads the track and
+resumes it at its saved position once the write finishes, so what plays
+afterwards is the rewritten file. The engine plays from memory and never
+keeps a file open, so nothing is locked during the write; stopping first is
+what keeps the old copy in memory from playing on over the new one.
+
+### Playback
+
+`playback/engine.py` reads each track into memory in full and decodes it
+from there with a miniaudio decoder, a chunk at a time, as the sound device
+asks for audio. Nothing touches the disk or a network share while a track
+plays. The device callback runs Python, so it needs the interpreter lock in
+time: the device keeps four 60ms chunks queued, which rides out other
+threads holding the lock for a while. Pause and seek restart the device so
+they take effect at once instead of after that queue drains, and position
+is estimated from what has been handed to the device less what is still
+queued, so the progress bar and visualizer follow what is heard.
+
+Gapless playback: the worker loop calls `_queue_next_for_gapless` every
+pass, which peeks at what `_next_id(auto=True)` would pick without drawing
+it (the end of the shuffle bag, the next row, a wrap for repeat-all, the
+same track for repeat-one) and hands its path to `engine.set_next()`. The
+engine reads and opens it on a background thread. When the current track's
+decoder runs out inside the callback and the next one is ready at the same
+sample rate, its audio continues in that same callback. The engine records
+the switch with the time its first frame will be heard;
+`_take_gapless_switches` picks it up after that and runs the same
+bookkeeping a normal start does (`_became_current`), drawing the track from
+the shuffle bag. Until then `_queue_next_for_gapless` leaves the read-ahead
+alone, since `_current_id` still names the previous track. If the next
+track is not ready or its sample rate differs, the current one ends and
+`_advance_if_finished` starts the next as before, reusing the read-ahead if
+it finished. A shuffle that runs out of its bag needs a fresh draw, so that
+one change of track is not gapless.
 
 ### How tags are written
 
@@ -351,13 +374,79 @@ combined time before it could even start; verified directly by timing the
 actual query strings at realistic library scale. Every write path (root
 add/remove, batch upserts, schema migrations) still holds the lock.
 
+### Playlist files
+
+The Playlists tab edits `.m3u` and `.m3u8` files in the library folders
+directly (`services/playlists.py`, `js/playlists.js`). Like the other tabs,
+it draws from the database and never waits on the share. The scan's folder
+walk already lists every folder, so it records each playlist file in the
+`playlists` table on the same pass, with its size, date and entry count,
+and forgets the ones it no longer finds. Size and date come with the folder
+listing on Windows at no extra cost, so a playlist file is only read when
+it is new or changed.
+
+`playlists_list` is a database query and nothing else. After answering, it
+checks the recorded files in the background (`_check_playlists`), all at
+once rather than one after another, at most every 30 seconds, and only
+reads a file whose size or date changed. A file that has gone is forgotten
+only when its library folder can be reached, so a share that is offline
+never empties the tab. The same check runs at startup, as the other tabs
+are warmed then too.
+
+A library indexed before playlists were recorded has none, so it is
+searched once for playlist files only (`find_playlists`): no tags are read,
+and 16 folders are listed at a time, since on a share the walk is almost
+all waiting. On a test share of about 1,300 folders that took 1.3 seconds
+against nearly 20 one at a time. Playlists appear as they are found, a
+complete rescan also counts as a search, and closing the app stops it.
+Either one marks the library as searched in the `meta` table.
+
+Opening a playlist checks which entries still exist with one folder
+listing per folder, several at once (`mark_missing`), not a check per
+entry: a playlist is mostly whole albums, so hundreds of songs come from a
+few dozen folders.
+
+The page calls the bridge methods directly and gets an answer back,
+rather than posting to the worker and polling: each is a database query or
+one file read or write that the page is waiting on, and none of them
+touches playback. `playlists_revision` in the tick says the list itself
+changed, after a scan, the search, or the background check. Anything the
+app writes updates its row straight away, so the list never needs the
+file read back.
+
+A playlist is held as a list of entries, not paths. It can name the same
+file twice or a file that is gone, and both have to survive opening and
+saving. Rows in the editor carry an id per entry for the same reason: the
+library's own track lists key rows by path, which cannot tell two copies of
+one song apart, so the tab has its own panes instead of reusing the album
+detail. Every change is saved after a short pause, and saves, renames,
+deletes and additions run one after another in the page, since each bridge
+call runs on a thread of its own and two could otherwise finish out of
+order. A file is written to a temporary file in the same folder and moved
+over the old one.
+
+Reading tries UTF-8 first and falls back to the Windows code page, which is
+what older programs wrote plain `.m3u` files in. The encoding read is kept
+and used again for the save when every name still fits.
+
+A new playlist is saved through an in-app folder picker
+(`playlists_browse`, `playlists_make_folder`) rather than the Windows Save
+dialog, which cannot be kept to the library folders. Every path the picker
+lists, makes or saves into is checked against the library roots first
+(`_library_root_of` in `api.py`), and the folder last used is remembered in
+settings as `playlists_last_folder`.
+
+Dragging library tracks onto a playlist works by making the library's
+track rows draggable when pressed, so the views that draw those rows did
+not change.
+
 ## Frontend implementation notes
 
-The frontend's JavaScript is twelve files in `web/js/`, split by area from
+The frontend's JavaScript is thirteen files in `web/js/`, split by area from
 what used to be one 5,700-line `app.js`: `core.js` (shared state, helpers,
 view switching), `playlist.js`, `dragdrop.js`, `controls.js`, `library.js`
 (library state and the tag editor), `art-crop.js`, `library-view.js`,
-`theme.js`, `visualizer.js`, `melt.js`, `library-resize.js` and `sync.js`
+`playlists.js` (the Library's Playlists tab), `theme.js`, `visualizer.js`, `melt.js`, `library-resize.js` and `sync.js`
 (polling and startup). They are plain `<script>` tags, not ES modules,
 listed in order at the bottom of `index.html`. Plain scripts share one
 global scope, so every function and top-level `let`/`const` in one file is

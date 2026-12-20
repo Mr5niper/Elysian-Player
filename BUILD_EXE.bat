@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 :: ==========================================================================
-::  Elysian Player 2.6.4.1 EXE Builder
+::  Elysian Player 2.6.5.0 EXE Builder
 ::  Strictly requires Python 3.13.12
 ::  Works even when Python is NOT on PATH (uses the "py" launcher).
 ::
@@ -173,9 +173,9 @@ echo.
 ::    --version-file Windows file-details metadata
 ::    --add-data     elysian\web holds index.html, style.css and js\. That
 ::                   is the entire interface; without it the window opens blank.
-::    --collect-all  just_playback and miniaudio ship the miniaudio DLL, which
-::                   is the audio backend. If this is missing, the app runs but
-::                   nothing plays.
+::    --collect-all  miniaudio ships the miniaudio library, which is the audio
+::                   backend. If this is missing, the app runs but nothing
+::                   plays.
 ::    --exclude-module  pywebview can drive Qt or GTK as well as WinForms, and
 ::                   PyInstaller bundles every backend it can find. Excluding
 ::                   the unused ones is what keeps this a ~40 MB exe. tkinter
@@ -190,7 +190,6 @@ python -m PyInstaller --onefile --windowed --clean --noconfirm --noupx ^
  --add-data "%ICON%;." ^
  --add-data "elysian\web;elysian/web" ^
  --version-file "%VERSION_FILE%" ^
- --collect-all just_playback ^
  --collect-all miniaudio ^
  --collect-submodules webview ^
  --collect-submodules mutagen ^

@@ -235,6 +235,7 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
         <div id="libtools">
           <div id="libtabs">
             <button class="libtab active" data-lib="albums">Albums</button>
+            <button class="libtab" data-lib="playlists">Playlists</button>
             <button class="libtab" data-lib="artists">Artists</button>
             <button class="libtab" data-lib="genres">Genres</button>
             <button class="libtab" data-lib="songs">Songs</button>
@@ -255,6 +256,7 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
           <button class="tbtn" id="lib-edit" disabled>Edit Tags</button>
           <button class="tbtn" id="lib-queue">Add to playlist</button>
           <button class="tbtn" id="lib-queue-all">Add all to playlist</button>
+          <button class="tbtn" id="lib-tolist">Add to saved playlist</button>
           <button class="tbtn" id="lib-play">Play</button>
         </div>
 
@@ -275,6 +277,54 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
             <div id="libcover-actions"></div>
           </div>
           <div id="libtracks"></div>
+        </div>
+
+        <div id="plsview" class="hidden">
+          <div id="plslistpane">
+            <div class="plsbar">
+              <span id="plslist-title"></span>
+              <span class="spacer"></span>
+              <button class="tbtn" id="pls-new">New Playlist</button>
+            </div>
+            <div id="plslist"></div>
+          </div>
+          <div id="plseditpane" class="hidden">
+            <div class="plsbar">
+              <button class="tbtn" id="pls-back">Back</button>
+              <input id="pls-name" type="text" spellcheck="false" title="Click to rename">
+              <span class="spacer"></span>
+              <button class="tbtn" id="pls-sort">Sort</button>
+              <button class="tbtn" id="pls-undo" disabled>Undo</button>
+              <button class="tbtn" id="pls-remove" disabled>Remove</button>
+              <button class="tbtn" id="pls-queue">Add to playlist</button>
+              <button class="tbtn" id="pls-play">Play</button>
+              <button class="tbtn" id="pls-delete">Delete</button>
+            </div>
+            <div id="plsinfo"></div>
+            <div id="plstracks"></div>
+          </div>
+        </div>
+        <div id="plsdock" class="hidden">
+          <div class="plsdock-head">Drop on a playlist</div>
+          <div id="plsdock-list"></div>
+        </div>
+        <div id="plsmenu" class="hidden"></div>
+        <div id="plspick" class="hidden">
+          <div id="plspick-box">
+            <div id="plspick-title">New playlist</div>
+            <label class="plspick-label" for="plspick-name">Name</label>
+            <input id="plspick-name" type="text" spellcheck="false">
+            <div class="plspick-label">Save in</div>
+            <div id="plspick-crumbs"></div>
+            <div id="plspick-list"></div>
+            <div id="plspick-err"></div>
+            <div id="plspick-buttons">
+              <button class="tbtn" id="plspick-newfolder">New Folder</button>
+              <span class="spacer"></span>
+              <button class="tbtn" id="plspick-ok">Create</button>
+              <button class="tbtn" id="plspick-cancel">Cancel</button>
+            </div>
+          </div>
         </div>
 
         <div id="libempty">
@@ -514,6 +564,7 @@ window.ELYSIAN_INITIAL_THEME_COLOR = /*ELYSIAN_THEME_COLOR*/null/*END_ELYSIAN_TH
 <script src="js/library.js"></script>
 <script src="js/art-crop.js"></script>
 <script src="js/library-view.js"></script>
+<script src="js/playlists.js"></script>
 <script src="js/theme.js"></script>
 <script src="js/visualizer.js"></script>
 <script src="js/melt.js"></script>

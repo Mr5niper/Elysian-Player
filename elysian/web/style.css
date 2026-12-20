@@ -276,7 +276,6 @@ html, body {
 }
 .row:hover { background: rgba(255,255,255,0.05); }
 .row.selected { background: rgb(var(--accent-rgb) / 0.18); }
-.row.playing { background: var(--accent-wash); }
 .row.playing .r-title { color: var(--accent-hi); font-weight: 500; }
 .row.dragover { box-shadow: inset 0 2px 0 0 var(--accent-hi); }
 .row.dragover-after { box-shadow: inset 0 -2px 0 0 var(--accent-hi); }
@@ -937,7 +936,6 @@ body.resizing .lib-expand-connector {
 .librow:hover { background: rgba(255,255,255,0.05); }
 /* Same treatment as the playlist's own playing row, so a track looks the
    same whether you are watching it from the playlist or from the library. */
-.librow.playing { background: var(--accent-wash); }
 .librow.playing .t { color: var(--accent-hi); font-weight: 500; }
 /* The songs list can hold thousands of rows. Offscreen ones are kept out
    of the layout budget the same way the album cards are. */
@@ -1041,3 +1039,145 @@ body.resizing .lib-expand-connector {
   overflow: hidden; text-overflow: ellipsis;
 }
 #libstat.hidden { display: none; }
+
+/* ---- library: playlist files ----
+   The Playlists tab. Its own panes rather than the album grid and detail,
+   since a playlist is an ordered, editable list and can name the same
+   song twice, which the path-keyed library rows cannot represent. */
+#plsview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#plsview.hidden { display: none; }
+#plslistpane, #plseditpane {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+}
+#plslistpane.hidden, #plseditpane.hidden { display: none; }
+.plsbar {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 8px; flex-shrink: 0; font-size: 13px;
+}
+.plsbar .spacer { flex: 1; }
+#plslist-title { color: var(--muted); font-size: 12px; }
+#pls-name {
+  min-width: 120px; width: 34%; background: transparent;
+  border: 1px solid transparent; border-radius: 7px;
+  padding: 5px 9px; color: var(--text); font-size: 15px; font-weight: 600;
+  font-family: inherit; outline: none; user-select: text;
+  text-overflow: ellipsis;
+}
+#pls-name:hover { border-color: var(--line); }
+#pls-name:focus { border-color: var(--accent); background: rgba(0,0,0,0.28); }
+.tbtn.danger { color: var(--accent-hi); }
+#plsinfo {
+  flex-shrink: 0; font-size: 11px; color: var(--muted);
+  padding: 0 10px 8px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+#plsinfo .err { color: var(--accent-hi); }
+#plslist, #plstracks {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+}
+#plslist::-webkit-scrollbar, #plstracks::-webkit-scrollbar { width: 9px; }
+#plslist::-webkit-scrollbar-thumb, #plstracks::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb); border-radius: 5px;
+}
+.plsempty { color: var(--muted); font-size: 12.5px; padding: 18px 10px; }
+.plsrow { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.plsrow.missing .t, .plsrow.missing .a, .plsrow.missing .al { opacity: 0.45; }
+.plsrow.missing .t::after {
+  content: "missing"; margin-left: 8px; font-size: 10.5px;
+  color: var(--accent-hi); opacity: 1;
+}
+.plsrow.dragging { opacity: 0.4; }
+.librow.dragover { box-shadow: inset 0 2px 0 0 var(--accent-hi); }
+.librow.dragover-after { box-shadow: inset 0 -2px 0 0 var(--accent-hi); }
+.plsitem .n svg { width: 14px; height: 14px; stroke: var(--accent); vertical-align: middle; }
+
+/* While tracks are dragged out of the library, the playlists to drop them
+   on. Fixed, so it stays put however the library underneath is scrolled. */
+#plsdock {
+  position: fixed; right: 22px; top: 172px; z-index: 40;
+  width: 230px; max-height: calc(100vh - 260px); overflow-y: auto;
+  background: var(--panel-2); border: 1px solid var(--accent-dim);
+  border-radius: 10px; padding: 8px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+}
+#plsdock.hidden { display: none; }
+.plsdock-head {
+  font-size: 11px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 6px 6px;
+}
+.plsdock-item, .plsmenu-item {
+  padding: 7px 9px; border-radius: 7px; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plsdock-item.new, .plsmenu-item.new { color: var(--accent-hi); }
+.plsdock-item.over { background: rgb(var(--accent-rgb) / 0.30); }
+.plsmenu-item:hover { background: rgba(255,255,255,0.08); }
+.plsmenu-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+.plsmenu-note { padding: 7px 9px; font-size: 12px; color: var(--muted); }
+#plsmenu {
+  position: fixed; z-index: 45; min-width: 190px; max-width: 320px;
+  max-height: 60vh; overflow-y: auto;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 9px; padding: 5px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+}
+#plsmenu.hidden { display: none; }
+
+/* The folder picker for a new playlist. In-app rather than the Windows
+   Save dialog, which cannot be kept to the library folders. */
+#plspick {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center;
+}
+#plspick.hidden { display: none; }
+#plspick-box {
+  width: min(560px, calc(100vw - 60px));
+  height: min(520px, calc(100vh - 80px));
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--panel-2);
+  border: 1px solid rgba(255,255,255,0.09); border-radius: 10px;
+  padding: 18px 20px 16px;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+}
+#plspick-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.plspick-label { font-size: 11px; color: var(--muted); margin-top: 4px; }
+#plspick-name, .plspick-newname {
+  background: rgba(0,0,0,0.28); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 10px; color: var(--text);
+  font-size: 12.5px; font-family: inherit; outline: none; user-select: text;
+}
+#plspick-name:focus, .plspick-newname:focus { border-color: var(--accent); }
+#plspick-crumbs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  font-size: 12px; min-height: 24px;
+}
+.plspick-crumb {
+  padding: 3px 6px; border-radius: 5px; color: var(--muted);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plspick-crumb:hover { background: rgba(255,255,255,0.08); color: var(--text); }
+.plspick-crumb.here { color: var(--accent-hi); }
+.plspick-sep { color: var(--muted); font-size: 11px; }
+#plspick-list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  background: rgba(0,0,0,0.2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px;
+}
+#plspick-list::-webkit-scrollbar { width: 9px; }
+#plspick-list::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 5px; }
+.plspick-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 6px; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plspick-row svg { width: 15px; height: 15px; flex-shrink: 0; stroke: var(--accent); }
+.plspick-row.folder:hover { background: rgba(255,255,255,0.07); }
+.plspick-row.file { color: var(--muted); }
+.plspick-row.file svg { stroke: var(--muted); }
+.plspick-row .plspick-newname { flex: 1; padding: 4px 8px; }
+.plspick-empty { color: var(--muted); font-size: 12px; padding: 8px; }
+#plspick-err { color: var(--accent-hi); font-size: 11.5px; min-height: 15px; }
+#plspick-buttons { display: flex; gap: 8px; align-items: center; }
+#plspick-buttons .spacer { flex: 1; }
+#plspick-buttons .tbtn { min-width: 72px; }

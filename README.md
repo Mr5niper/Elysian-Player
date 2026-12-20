@@ -6,7 +6,7 @@ A music player for Windows. The interface is drawn with WebView2, which already
 ships with Windows, so the whole thing stays a single executable of about forty
 megabytes. Audio runs on miniaudio.
 
-- **Version**: 2.6.4.1
+- **Version**: 2.6.5.0
 - **License**: MIT
 - **OS**: Windows 10 or 11 (WebView2 runtime required, see below)
 - **Python**: exactly **3.13.12**
@@ -16,6 +16,11 @@ megabytes. Audio runs on miniaudio.
 ## Features
 
 * Plays MP3, FLAC, WAV and OGG.
+* Plays from one song into the next with no gap. The next song is read into
+  memory while the current one plays and its audio starts on the very next
+  sample, as long as both songs have the same sample rate and the next one
+  has finished loading. MP3s are trimmed of the silence encoders add at each
+  end, when the file says how much that is.
 * Reads title, artist, album and duration from tags with mutagen. Untagged
   files fall back to their filename.
 * Shows embedded album art. If a track has none, the folder it lives in is
@@ -71,12 +76,36 @@ one or more folders and it builds a small index of what it finds, so
 browsing works even if the folders themselves are slow, on a NAS, or briefly
 unreachable.
 
-* **Four tabs**: Albums, Artists, Genres and Songs. Albums groups by album
+* **Five tabs**: Albums, Playlists, Artists, Genres and Songs. Albums groups by album
   title and artist together, so a band's records line up in the order they
   came out. Opening an artist or a genre breaks its tracks into album
   sections rather than one flat pile, with anything that has no album tag
   collected at the end under its own heading. Songs lists every track and is
-  searchable on its own, broken into the same album sections.
+  searchable on its own, broken into the same album sections. Playlists is
+  described below.
+* **Playlists tab**: every `.m3u` and `.m3u8` file inside your library
+  folders, found during a scan. Click one to open it. Drag rows to reorder
+  them (select several first to move them together), press `Delete` or use
+  Remove to take tracks out, and use Sort for title, artist, album, length,
+  file location, reverse order or shuffle, or to remove duplicates and
+  missing files. Click the name to rename the file. Every change is saved to
+  the file straight away, and Undo steps back through the changes made
+  since it was opened. Files that no longer exist stay in the list, marked
+  missing, so opening and saving a playlist never drops anything on its own.
+  New Playlist asks for a name and where to save it, in a folder browser
+  that only shows your library folders and what is inside them, with New
+  Folder to make one on the spot. It opens in the folder you last saved a
+  playlist to, or the first library folder's `Playlists` folder if there
+  is one. Delete moves the file to the Recycle Bin where Windows has one for
+  that folder; on a network share it is deleted outright, so it asks first.
+  Paths are written relative to the playlist file, and an older `.m3u`
+  saved in the Windows code page keeps that encoding when every name still
+  fits in it.
+* **Add tracks to a playlist from anywhere in the library.** Drag tracks out
+  of an album, artist, genre or Songs and a panel of your playlists appears
+  to drop them on, or select them and use Add to saved playlist. Either way
+  can also start a new playlist from them, saved through the same folder
+  browser.
 * **Same album, same artist, whatever the spelling.** A tagger who wrote
   `NEVERMIND` on one track and `Nevermind` on the rest still gets one album,
   not two, and sorting ignores both case and leading punctuation, so
@@ -99,8 +128,9 @@ unreachable.
   unrelated compilations has no meaningful release order the way one band's
   own discography does.
 * **Search only searches what the tab shows you**: album and artist names on
-  Albums, artist names on Artists, genre names on Genres, song titles on
-  Songs. Each of the four tabs remembers its own search separately, so
+  Albums, playlist names on Playlists (or titles, artists and albums inside
+  an open playlist), artist names on Artists, genre names on Genres, song
+  titles on Songs. Each tab remembers its own search separately, so
   switching tabs never carries one tab's filter onto another, and a clear
   button appears in the box itself once something is typed - or press
   Escape - to clear it in one click. Typing clears the current list right
@@ -136,7 +166,7 @@ unreachable.
   total time below them. The cover comes from the first
   track in the album that actually carries one, so a compilation whose
   opening file happens to be untagged still gets its artwork from wherever it
-  actually lives. All four tabs, and the background cover fill, start
+  actually lives. Albums, Artists, Genres and Songs, and the background cover fill, start
   populating the moment the app launches - not on first visit to Library -
   and stay warm across everything that can change them (a rescan, a folder
   removed, a tag edit). Whatever is actually on screen is still resolved
@@ -229,6 +259,7 @@ Double-click the cover or the waveform to swap the whole row into a live visuali
 | `Enter`          | Play the selected track |
 | `Delete`         | Remove selected tracks  |
 | `Ctrl+Shift+Delete` | Clear the playlist (asks first) |
+| `Ctrl+A`         | Select every track in an open saved playlist |
 | `/`              | Jump to the filter box  |
 | `Escape`         | Clear the filter        |
 | `Double-click`   | Play that track         |
@@ -236,7 +267,7 @@ Double-click the cover or the waveform to swap the whole row into a live visuali
 | `Ctrl+click`     | Toggle one row          |
 | `Shift+click`    | Select a run of rows    |
 | `Ctrl+Shift+click` | Add a run to the selection |
-| Drag a row       | Reorder the playlist    |
+| Drag a row       | Reorder the playlist, or a saved playlist in the Library |
 
 Double-clicking the title bar maximises and restores, as it would on a normal
 window. The maximise button changes to a restore glyph while maximised. Drag
@@ -264,13 +295,22 @@ until it has to:
   appearing within milliseconds instead of after the entire share has been
   enumerated. Indexing a folder into the Library works the same way, one
   subfolder at a time, described above.
+* The Playlists tab draws from the library index, like the other tabs, and
+  never waits on the share. Playlist files are recorded during a scan along
+  with their song counts, then checked in the background all at once, and
+  only a file that changed is read again. Opening a playlist checks which
+  songs still exist with one folder listing per folder rather than one
+  check per song.
 * Album art for the playlist is fetched only for the track that is playing.
   Library covers are cached to local disk the first time they're resolved,
   keyed by album and artist tag - every launch after that reads the small
   cached file instead of decoding the original again, so a large library
-  over a slow share only ever pays that cost once, not on every startup. All
-  four library tabs, and the cover fill, start populating the moment the app
+  over a slow share only ever pays that cost once, not on every startup.
+  Albums, Artists, Genres and Songs, and the cover fill, start populating the moment the app
   launches rather than waiting for a first visit to Library.
+* Each song is read into memory in full before it plays, so playback never
+  waits on the share partway through a song, and the next song is read
+  ahead while the current one plays.
 * Startup does not check that every saved path still exists.
 * Every operation that can block runs on a worker thread. The interface only
   ever reads a precomputed snapshot, so a slow share cannot stall a button.
@@ -289,7 +329,8 @@ dot-files either.
   library folders, and the last track and position played. Delete it to
   reset the app.
 * `library.db` - a SQLite database holding the tags and file paths the
-  Library index has seen, never the audio itself. Deleting it loses nothing
+  Library index has seen, and where the playlist files in your library
+  folders are, never the audio itself. Deleting it loses nothing
   but the index: the folders are remembered in settings.json and a rescan
   rebuilds it.
 * `art_cache/` - resolved album covers, cached as small JPEGs, indexed by
@@ -364,7 +405,10 @@ With the virtual environment set up as above, from the repo root:
 
 They use only the standard library's `unittest`, so there is nothing extra to
 install, and they take well under a second. They cover the playlist model and
-drag-to-reorder, and the tag writer: every editable field and cover art
+drag-to-reorder, playlist files (reading and writing `.m3u` and `.m3u8`,
+missing entries, old code page files, relative paths, finding and recording
+them in a scan, and keeping them when a share is offline), and the tag
+writer: every editable field and cover art
 round-tripped through MP3, WAV, FLAC and OGG files the tests build themselves,
 the ID3 version rules, and the safety copy that undoes a failed write. Nothing
 touches your real library, settings or log.
@@ -405,8 +449,8 @@ elysian/
   host.py                  window creation, file drop, file association
   single_instance.py       hands a file to an already-running copy
   models/                  Track, Playlist
-  playback/engine.py       miniaudio wrapper
-  services/                tags, album art, waveform, library
+  playback/engine.py       plays tracks from memory on miniaudio, gapless
+  services/                tags, album art, waveform, library, playlist files
   web/                     index.html, style.css, js/: the interface
 tests/                     unit tests (see Running the tests)
 ```
@@ -420,7 +464,6 @@ either one.
 MIT. See [LICENSE](LICENSE).
 
 Built with [pywebview](https://pywebview.flowrl.com/),
-[just_playback](https://github.com/cheofusi/just_playback),
 [miniaudio](https://github.com/irmen/pyminiaudio),
 [mutagen](https://mutagen.readthedocs.io/) and
 [Pillow](https://python-pillow.org/).

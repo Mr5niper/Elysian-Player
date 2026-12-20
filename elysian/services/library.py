@@ -27,7 +27,7 @@ import os
 import re
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import time
 from pathlib import Path
 
@@ -35,6 +35,7 @@ from .. import config
 from .. import paths as pathutil
 from ..logs import get as _get_logger
 from .scanner import read_metadata, EDITABLE_TRACK_FIELDS
+from . import playlists as playlist_files
 
 log = _get_logger("library")
 
@@ -54,6 +55,11 @@ BATCH_SIZE = 400
 #: migration that adds a column forces exactly this) clears proportionally
 #: faster.
 SCAN_WORKERS = 8
+
+#: Folders listed at once while searching for playlist files. Each listing
+#: is one network round trip spent waiting, so more of them in flight is
+#: what makes the search quick on a share.
+FIND_WORKERS = 16
 
 _COLUMNS = ("path", "key", "title", "artist", "album", "album_artist",
             "genre", "duration", "track_number", "disc_number", "year",
@@ -215,6 +221,9 @@ class LibraryService:
         self._path = str(db_path or config.LIBRARY_DB_FILE)
         self._lock = threading.RLock()
         self._cancel = threading.Event()
+        # Its own flag, so closing the app stops a playlist search without
+        # touching a library scan's, and a search never clears one.
+        self._find_stop = threading.Event()
         self._init_schema()
 
     # ---- connection ----------------------------------------------------
@@ -268,6 +277,14 @@ class LibraryService:
                         source_path   TEXT NOT NULL,
                         source_mtime  REAL NOT NULL,
                         thumb_file    TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS playlists (
+                        key  TEXT PRIMARY KEY,
+                        path TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS meta (
+                        name  TEXT PRIMARY KEY,
+                        value TEXT
                     );
                 """)
                 # Older databases predate the compilation column. Add it,
@@ -354,6 +371,16 @@ class LibraryService:
                              "for %d existing entries", len(rows))
                 con.execute("CREATE INDEX IF NOT EXISTS idx_art_cache_source_key "
                             "ON art_cache(source_key)")
+                # What the Playlists tab shows comes from here, so it never
+                # has to open a playlist file over the network to draw the
+                # list. -1 means not known yet.
+                have_pl = {r["name"] for r in
+                           con.execute("PRAGMA table_info(playlists)")}
+                for col, decl in (("mtime", "REAL DEFAULT 0"),
+                                  ("size", "INTEGER DEFAULT -1"),
+                                  ("entries", "INTEGER DEFAULT -1")):
+                    if col not in have_pl:
+                        con.execute(f"ALTER TABLE playlists ADD COLUMN {col} {decl}")
                 con.commit()
             except Exception:
                 log.exception("could not open the library database")
@@ -397,6 +424,9 @@ class LibraryService:
                 cur = con.execute(
                     "DELETE FROM tracks WHERE key LIKE ? ESCAPE '\\'",
                     (_like_prefix(folder),))
+                con.execute(
+                    "DELETE FROM playlists WHERE key LIKE ? ESCAPE '\\'",
+                    (_like_prefix(folder),))
                 # Cached covers whose source file lived under this root
                 # are now pointing at nothing this library still indexes.
                 # Best-effort: a thumbnail file that fails to delete just
@@ -433,11 +463,13 @@ class LibraryService:
         self._cancel.set()
 
     def _walk_dirs(self, root: str):
-        """Yield one folder at a time as (folder, audio files inside it).
+        """Yield one folder at a time as (folder, audio files, playlists).
 
         A folder at a time rather than the whole tree first: a large
         collection can take minutes to walk, and nothing should have to
-        wait for the end of that before it appears.
+        wait for the end of that before it appears. Playlist files are
+        picked up on the same pass, since the folder has already been
+        listed.
         """
         stack = [root]
         while stack:
@@ -448,19 +480,26 @@ class LibraryService:
                 entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
             except OSError:
                 continue
-            subdirs, files = [], []
+            subdirs, files, lists = [], [], []
             for entry in entries:
                 try:
                     if entry.is_dir(follow_symlinks=False):
                         subdirs.append(entry.path)
-                    elif os.path.splitext(entry.name)[1].lower() \
-                            in config.AUDIO_EXTENSIONS:
+                        continue
+                    ext = os.path.splitext(entry.name)[1].lower()
+                    if ext in config.AUDIO_EXTENSIONS:
                         files.append(pathutil.absolute(entry.path))
+                    elif ext in playlist_files.EXTENSIONS:
+                        # Free on Windows: the folder listing already
+                        # carries each file's size and date.
+                        st = entry.stat(follow_symlinks=False)
+                        lists.append((pathutil.absolute(entry.path),
+                                      st.st_mtime, st.st_size))
                 except OSError:
                     continue
             stack.extend(reversed(subdirs))
-            if files:
-                yield pathutil.absolute(folder), files
+            if files or lists:
+                yield pathutil.absolute(folder), files, lists
 
     def _scan_directory(self, folder, files, pool) -> dict:
         """Index one folder and commit it, so its albums appear right away.
@@ -577,12 +616,18 @@ class LibraryService:
         totals = {"root": folder, "scanned": 0, "updated": 0, "removed": 0,
                   "folders": 0, "cancelled": False}
         visited = set()
+        lists_seen = set()
 
         with ThreadPoolExecutor(max_workers=SCAN_WORKERS,
                                 thread_name_prefix="elysian-library") as pool:
-            for directory, files in self._walk_dirs(folder):
+            for directory, files, lists in self._walk_dirs(folder):
                 if self._cancel.is_set():
                     break
+                if lists:
+                    self._note_playlists(lists)
+                    lists_seen.update(pathutil.key(p) for p, _, _ in lists)
+                if not files:
+                    continue
                 result = self._scan_directory(directory, files, pool)
                 visited.add(result["dir_key"])
                 totals["scanned"] += result["scanned"]
@@ -594,6 +639,7 @@ class LibraryService:
 
         if not self._cancel.is_set():
             totals["removed"] += self._prune_missing_dirs(folder, visited)
+            self._prune_playlists(folder, lists_seen)
         totals["cancelled"] = self._cancel.is_set()
         return totals
 
@@ -608,7 +654,203 @@ class LibraryService:
             if result["cancelled"]:
                 total["cancelled"] = True
                 break
+        if not total["cancelled"]:
+            # Every folder was walked, so every playlist has been seen.
+            self._mark_playlists_searched()
         return total
+
+    # ---- playlist files ------------------------------------------------
+
+    def _playlist_known(self) -> dict:
+        """key -> (mtime, size, entries) for every recorded playlist."""
+        rows = self._rows("SELECT key, mtime, size, entries FROM playlists")
+        return {r["key"]: (float(r["mtime"] or 0), int(r["size"] if r["size"] is not None else -1),
+                           int(r["entries"] if r["entries"] is not None else -1))
+                for r in rows}
+
+    @staticmethod
+    def _entry_count(path, mtime, size, known) -> int:
+        """How many entries a playlist has, reading the file only when its
+        size or date differ from what was recorded."""
+        had = known.get(pathutil.key(path))
+        if had and had[2] >= 0 and had[1] == size and abs(had[0] - mtime) < 1e-4:
+            return had[2]
+        try:
+            return playlist_files.count(path)
+        except OSError:
+            return -1
+
+    def _note_playlists(self, items, known=None) -> None:
+        """Record playlists as (path, mtime, size), counting the ones that
+        are new or changed."""
+        known = self._playlist_known() if known is None else known
+        rows = [(pathutil.key(p), pathutil.absolute(p), float(m), int(z),
+                 self._entry_count(p, m, z, known)) for p, m, z in items]
+        self._write_playlist_rows(rows)
+
+    def _write_playlist_rows(self, rows) -> None:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.executemany(
+                    "INSERT OR REPLACE INTO playlists(key, path, mtime, size, entries) "
+                    "VALUES (?,?,?,?,?)", rows)
+                con.commit()
+            except Exception:
+                log.exception("could not record playlists")
+            finally:
+                con.close()
+
+    def set_playlist_info(self, path, mtime, size, entries) -> None:
+        """Record a playlist the app has just written, whose count it knows."""
+        self._write_playlist_rows([(pathutil.key(path), pathutil.absolute(path),
+                                    float(mtime), int(size), int(entries))])
+
+    def _prune_playlists(self, root: str, seen: set) -> None:
+        """Forget playlists under this root that the walk did not find."""
+        with self._lock:
+            con = self._connect()
+            try:
+                have = [r["key"] for r in con.execute(
+                    "SELECT key FROM playlists WHERE key LIKE ? ESCAPE '\\'",
+                    (_like_prefix(root),))]
+                gone = [k for k in have if k not in seen]
+                if gone:
+                    con.executemany("DELETE FROM playlists WHERE key = ?",
+                                    [(k,) for k in gone])
+                    con.commit()
+            except Exception:
+                log.exception("could not prune playlists under %s", root)
+            finally:
+                con.close()
+
+    def playlist_rows(self) -> list:
+        """Every recorded playlist with its size, date and entry count.
+
+        A local query only: this is what the Playlists tab draws from.
+        """
+        try:
+            return self._rows("SELECT path, mtime, size, entries FROM playlists")
+        except Exception:
+            log.exception("could not list playlists")
+            return []
+
+    def playlist_paths(self) -> list:
+        return [r["path"] for r in self.playlist_rows()]
+
+    def forget_playlist(self, path) -> None:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("DELETE FROM playlists WHERE key = ?",
+                            (pathutil.key(path),))
+                con.commit()
+            except Exception:
+                log.exception("could not forget playlist %s", path)
+            finally:
+                con.close()
+
+    def playlists_searched(self) -> bool:
+        """Whether the library folders have ever been searched for playlists.
+
+        A library indexed before playlists were picked up has none recorded,
+        and nothing would find them short of a full rescan.
+        """
+        try:
+            rows = self._rows("SELECT value FROM meta WHERE name = 'playlists'")
+        except Exception:
+            return False
+        return bool(rows) and rows[0]["value"] == "1"
+
+    def _mark_playlists_searched(self) -> None:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("INSERT OR REPLACE INTO meta(name, value) "
+                            "VALUES ('playlists', '1')")
+                con.commit()
+            except Exception:
+                log.exception("could not record the playlist search")
+            finally:
+                con.close()
+
+    def stop_finding(self) -> None:
+        self._find_stop.set()
+
+    @staticmethod
+    def _list_for_playlists(folder):
+        """One folder's subfolders and playlist files, or None if it could
+        not be listed."""
+        subdirs, lists = [], []
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            subdirs.append(entry.path)
+                        elif playlist_files.is_playlist(entry.name):
+                            st = entry.stat(follow_symlinks=False)
+                            lists.append((pathutil.absolute(entry.path),
+                                          st.st_mtime, st.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            return None
+        return subdirs, lists
+
+    def find_playlists(self, progress=None) -> int:
+        """Walk every library folder for playlist files only.
+
+        Used once, for a library indexed before playlists were recorded.
+        Reads no tags and lists FIND_WORKERS folders at a time, since on a
+        share almost all of a walk is waiting on round trips. Playlists are
+        recorded as they turn up, and progress() is called each time some
+        are, so they can be shown before the walk ends.
+        """
+        found = 0
+        complete = True
+        known = self._playlist_known()
+        pool = ThreadPoolExecutor(max_workers=FIND_WORKERS,
+                                  thread_name_prefix="elysian-find")
+        try:
+            for root in self.get_roots():
+                root = pathutil.absolute(root)
+                seen = set()
+                reachable = True
+                first = pool.submit(self._list_for_playlists, root)
+                pending = {first}
+                while pending and not self._find_stop.is_set():
+                    done, pending = wait(pending, timeout=0.5,
+                                         return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        listed = fut.result()
+                        if listed is None:
+                            if fut is first:
+                                reachable = False
+                            continue
+                        subdirs, lists = listed
+                        pending.update(pool.submit(self._list_for_playlists, d)
+                                       for d in subdirs)
+                        if lists:
+                            self._note_playlists(lists, known)
+                            seen.update(pathutil.key(p) for p, _, _ in lists)
+                            found += len(lists)
+                            if progress:
+                                progress()
+                if self._find_stop.is_set():
+                    return found
+                # A library folder that could not be reached at all (a share
+                # that is offline) says nothing about what it holds, so its
+                # playlists are kept rather than forgotten.
+                if reachable:
+                    self._prune_playlists(root, seen)
+                else:
+                    complete = False
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if complete:
+            self._mark_playlists_searched()
+        return found
 
     # ---- queries -------------------------------------------------------
 
