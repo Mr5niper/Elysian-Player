@@ -437,7 +437,12 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     intent.clearPlaylist();
   }
+  else if (k === "Delete" && plsEditorActive()) { plsRemoveSelected(); }
   else if (k === "Delete") { intent.removeSelected(); }
+  else if (e.ctrlKey && (k === "a" || k === "A") && plsEditorActive()) {
+    e.preventDefault();
+    plsSelectAll();
+  }
   else if (k === "Enter") {
     /* Enter is also the default activation key for whatever control has
        keyboard focus. Tabbing to Shuffle and pressing Enter used to both
