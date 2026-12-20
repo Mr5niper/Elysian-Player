@@ -295,6 +295,12 @@ until it has to:
   appearing within milliseconds instead of after the entire share has been
   enumerated. Indexing a folder into the Library works the same way, one
   subfolder at a time, described above.
+* The Playlists tab draws from the library index, like the other tabs, and
+  never waits on the share. Playlist files are recorded during a scan along
+  with their song counts, then checked in the background all at once, and
+  only a file that changed is read again. Opening a playlist checks which
+  songs still exist with one folder listing per folder rather than one
+  check per song.
 * Album art for the playlist is fetched only for the track that is playing.
   Library covers are cached to local disk the first time they're resolved,
   keyed by album and artist tag - every launch after that reads the small
@@ -400,8 +406,9 @@ With the virtual environment set up as above, from the repo root:
 They use only the standard library's `unittest`, so there is nothing extra to
 install, and they take well under a second. They cover the playlist model and
 drag-to-reorder, playlist files (reading and writing `.m3u` and `.m3u8`,
-missing entries, old code page files, relative paths, and finding them in a
-scan), and the tag writer: every editable field and cover art
+missing entries, old code page files, relative paths, finding and recording
+them in a scan, and keeping them when a share is offline), and the tag
+writer: every editable field and cover art
 round-tripped through MP3, WAV, FLAC and OGG files the tests build themselves,
 the ID3 version rules, and the safety copy that undoes a failed write. Nothing
 touches your real library, settings or log.

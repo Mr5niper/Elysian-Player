@@ -377,18 +377,42 @@ add/remove, batch upserts, schema migrations) still holds the lock.
 ### Playlist files
 
 The Playlists tab edits `.m3u` and `.m3u8` files in the library folders
-directly (`services/playlists.py`, `js/playlists.js`). The scan's folder
-walk already lists every folder, so it records playlist files in a
-`playlists` table on the same pass and forgets the ones it no longer finds.
-A library indexed before playlists were recorded has none, so the first
-visit to the tab walks the folders once for playlist files only (no tags
-read) and marks that done in the `meta` table.
+directly (`services/playlists.py`, `js/playlists.js`). Like the other tabs,
+it draws from the database and never waits on the share. The scan's folder
+walk already lists every folder, so it records each playlist file in the
+`playlists` table on the same pass, with its size, date and entry count,
+and forgets the ones it no longer finds. Size and date come with the folder
+listing on Windows at no extra cost, so a playlist file is only read when
+it is new or changed.
 
-The page calls these bridge methods directly and gets an answer back,
-rather than posting to the worker and polling: each is one file read or
-write that the page is waiting on, and none of them touches playback.
-`playlists_revision` in the tick only says the list itself changed, after a
-scan or that first search.
+`playlists_list` is a database query and nothing else. After answering, it
+checks the recorded files in the background (`_check_playlists`), all at
+once rather than one after another, at most every 30 seconds, and only
+reads a file whose size or date changed. A file that has gone is forgotten
+only when its library folder can be reached, so a share that is offline
+never empties the tab. The same check runs at startup, as the other tabs
+are warmed then too.
+
+A library indexed before playlists were recorded has none, so it is
+searched once for playlist files only (`find_playlists`): no tags are read,
+and 16 folders are listed at a time, since on a share the walk is almost
+all waiting. On a test share of about 1,300 folders that took 1.3 seconds
+against nearly 20 one at a time. Playlists appear as they are found, a
+complete rescan also counts as a search, and closing the app stops it.
+Either one marks the library as searched in the `meta` table.
+
+Opening a playlist checks which entries still exist with one folder
+listing per folder, several at once (`mark_missing`), not a check per
+entry: a playlist is mostly whole albums, so hundreds of songs come from a
+few dozen folders.
+
+The page calls the bridge methods directly and gets an answer back,
+rather than posting to the worker and polling: each is a database query or
+one file read or write that the page is waiting on, and none of them
+touches playback. `playlists_revision` in the tick says the list itself
+changed, after a scan, the search, or the background check. Anything the
+app writes updates its row straight away, so the list never needs the
+file read back.
 
 A playlist is held as a list of entries, not paths. It can name the same
 file twice or a file that is gone, and both have to survive opening and
