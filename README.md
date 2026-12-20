@@ -92,8 +92,11 @@ unreachable.
   the file straight away, and Undo steps back through the changes made
   since it was opened. Files that no longer exist stay in the list, marked
   missing, so opening and saving a playlist never drops anything on its own.
-  New Playlist creates one in a `Playlists` folder inside your first library
-  folder. Delete moves the file to the Recycle Bin where Windows has one for
+  New Playlist asks for a name and where to save it, in a folder browser
+  that only shows your library folders and what is inside them, with New
+  Folder to make one on the spot. It opens in the folder you last saved a
+  playlist to, or the first library folder's `Playlists` folder if there
+  is one. Delete moves the file to the Recycle Bin where Windows has one for
   that folder; on a network share it is deleted outright, so it asks first.
   Paths are written relative to the playlist file, and an older `.m3u`
   saved in the Windows code page keeps that encoding when every name still
@@ -101,7 +104,8 @@ unreachable.
 * **Add tracks to a playlist from anywhere in the library.** Drag tracks out
   of an album, artist, genre or Songs and a panel of your playlists appears
   to drop them on, or select them and use Add to saved playlist. Either way
-  can also start a new playlist from them.
+  can also start a new playlist from them, saved through the same folder
+  browser.
 * **Same album, same artist, whatever the spelling.** A tagger who wrote
   `NEVERMIND` on one track and `Nevermind` on the rest still gets one album,
   not two, and sorting ignores both case and leading punctuation, so

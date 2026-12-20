@@ -2593,11 +2593,34 @@ class Api:
         threading.Thread(target=work, name="elysian-playlist-search",
                          daemon=True).start()
 
+    def _library_root_of(self, path) -> str:
+        """The library folder this path is in (or is), or "" if none.
+
+        Everything the folder picker shows or creates goes through this,
+        so nothing outside the library folders can be listed or written.
+        """
+        if not path:
+            return ""
+        want = pathutil.key(path)
+        for root in self._library.get_roots():
+            rkey = pathutil.key(root)
+            if want == rkey or want.startswith(rkey.rstrip("\\/") + os.sep):
+                return root
+        return ""
+
     def _playlists_folder(self) -> str:
+        """Where the folder picker opens: the folder last used for a new
+        playlist while it still exists in the library, otherwise the
+        Playlists folder of the first library folder if there is one,
+        otherwise that library folder itself."""
+        last = str(self._settings.get("playlists_last_folder") or "")
+        if last and self._library_root_of(last) and os.path.isdir(last):
+            return pathutil.absolute(last)
         roots = self._library.get_roots()
         if not roots:
             return ""
-        return os.path.join(roots[0], playlist_files.FOLDER_NAME)
+        made = os.path.join(roots[0], playlist_files.FOLDER_NAME)
+        return pathutil.absolute(made if os.path.isdir(made) else roots[0])
 
     def _known_playlist(self, path) -> str:
         """The stored spelling of a playlist the library knows, or ""."""
@@ -2702,17 +2725,86 @@ class Api:
             return {"error": f"Could not save {Path(path).name}: {exc.strerror or exc}"}
         return {"ok": True}
 
-    def playlists_create(self, name, paths=None) -> dict:
-        """A new playlist in the Playlists folder of the first library folder."""
-        folder = self._playlists_folder()
+    def playlists_browse(self, path="") -> dict:
+        """One folder's subfolders, for the picker a new playlist is saved
+        with. No path, or one outside the library, lists the library
+        folders themselves."""
+        roots = self._library.get_roots()
+        path = str(path or "")
+        root = self._library_root_of(path)
+        if not root:
+            return {"path": "", "crumbs": [], "playlists": [],
+                    "folders": [{"name": r, "path": pathutil.absolute(r)}
+                                for r in roots]}
+        path = pathutil.absolute(path)
+        folders, lists = [], []
+        try:
+            for entry in os.scandir(path):
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.name.startswith((".", "$")):
+                            folders.append({"name": entry.name,
+                                            "path": pathutil.absolute(entry.path)})
+                    elif playlist_files.is_playlist(entry.name):
+                        lists.append(entry.name)
+                except OSError:
+                    continue
+        except OSError as exc:
+            return {"error": f"Could not open {path}: {exc.strerror or exc}"}
+        folders.sort(key=lambda f: f["name"].lower())
+        lists.sort(key=str.lower)
+        # The trail back up to the library folder, which is shown whole.
+        root = pathutil.absolute(root)
+        crumbs = []
+        here = path
+        while True:
+            crumbs.append({"name": here if pathutil.same(here, root)
+                           else os.path.basename(here), "path": here})
+            if pathutil.same(here, root):
+                break
+            parent = os.path.dirname(here)
+            if parent == here:
+                break
+            here = parent
+        crumbs.reverse()
+        return {"path": path, "crumbs": crumbs, "folders": folders,
+                "playlists": lists}
+
+    def playlists_make_folder(self, parent, name) -> dict:
+        parent = str(parent or "")
+        if not self._library_root_of(parent):
+            return {"error": "Folders can only be made inside the library folders"}
+        stem = playlist_files.clean_name(name)
+        if not stem:
+            return {"error": "That name cannot be used for a folder"}
+        target = pathutil.absolute(os.path.join(parent, stem))
+        if os.path.exists(target):
+            return {"error": f"There is already a folder called {stem}"}
+        try:
+            os.mkdir(target)
+        except OSError as exc:
+            return {"error": f"Could not make the folder: {exc.strerror or exc}"}
+        return {"path": target, "name": stem}
+
+    def playlists_default_folder(self) -> str:
+        return self._playlists_folder()
+
+    def playlists_create(self, name, paths=None, folder="") -> dict:
+        """A new playlist in a folder inside the library."""
+        folder = str(folder or "") or self._playlists_folder()
         if not folder:
             return {"error": "Add a library folder first"}
+        if not self._library_root_of(folder):
+            return {"error": "Playlists can only be saved inside the library folders"}
+        if not playlist_files.clean_name(name):
+            return {"error": "That name cannot be used for a file"}
         try:
             os.makedirs(folder, exist_ok=True)
             path = playlist_files.unique_path(folder, name)
             self._write_playlist(path, self._playlist_entries_for(paths))
         except OSError as exc:
             return {"error": f"Could not create the playlist: {exc.strerror or exc}"}
+        self._post("playlists_note_folder", pathutil.absolute(folder))
         self._library.add_playlist(path)
         self._bump_playlists()
         name = playlist_files.display_name(path)
@@ -2773,6 +2865,10 @@ class Api:
     def playlists_note_open(self, on) -> None:
         """Whether the Library was last left on its Playlists tab."""
         self._post("playlists_note_open", bool(on))
+
+    def _do_playlists_note_folder(self, folder) -> None:
+        self._settings["playlists_last_folder"] = str(folder)
+        settings_store.save(self._settings)
 
     def _do_playlists_status(self, text) -> None:
         self._set_status(str(text))
@@ -3131,6 +3227,7 @@ class Api:
         "restore_session", "remove", "reorder", "add_batch",
         "set_volume", "toggle_shuffle", "cycle_repeat", "set_theme_color",
         "save_m3u", "library_note_view", "playlists_note_open",
+        "playlists_note_folder",
         "clear_playlist", "library_play_context",
     })
 
@@ -3204,7 +3301,8 @@ class Api:
         "paste_image_from_clipboard", "copy_image_to_clipboard",
         "playlists_list", "playlists_open", "playlists_save",
         "playlists_create", "playlists_rename", "playlists_delete",
-        "playlists_add", "playlists_note_open",
+        "playlists_add", "playlists_note_open", "playlists_browse",
+        "playlists_make_folder", "playlists_default_folder",
         "js_log",
     })
 

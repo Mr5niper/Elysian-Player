@@ -69,7 +69,7 @@ function plsRenderList() {
     if (!plsListLoaded || plsListInfo.searching) msg = "";
     else if (needle) msg = "No playlist names match the filter.";
     else if (!plsListInfo.folder) msg = "Add a library folder first. Playlists are found in, and saved to, your library folders.";
-    else msg = `No playlists found in your library folders. New Playlist saves one in ${esc(plsListInfo.folder)}.`;
+    else msg = "No playlists found in your library folders. New Playlist makes one in any of them.";
     box.innerHTML = msg ? `<div class="plsempty">${msg}</div>` : "";
     return;
   }
@@ -106,18 +106,7 @@ $("plslist").addEventListener("dblclick", (e) => {
   }).catch(() => {});
 });
 
-$("pls-new").addEventListener("click", () => {
-  const a = api();
-  if (!a) return;
-  a.playlists_create("New Playlist", []).then((r) => {
-    if (!r || r.error) {
-      $("plslist-title").textContent = (r && r.error) || "Could not create the playlist";
-      return;
-    }
-    plsLoadList();
-    plsOpen(r.path, true);
-  }).catch(() => {});
-});
+$("pls-new").addEventListener("click", () => plsOpenPicker([], "New Playlist"));
 
 /* ---- one playlist ---- */
 
@@ -658,19 +647,173 @@ $("plsdock").addEventListener("drop", (e) => {
   if (item) plsAddTo(item.dataset.new ? null : plsItems[Number(item.dataset.i)], paths);
 });
 
-/* Adds library tracks to a playlist, or to a new one when it is null. */
+/* Adds library tracks to a playlist, or to a new one when it is null,
+   which asks where to save it first. */
 function plsAddTo(target, paths) {
   const a = api();
   if (!a || !paths || !paths.length) return;
-  const done = () => { plsLoadList(); };
   if (target) {
-    plsQueue(() => a.playlists_add(target.path, paths).then(done));
+    plsQueue(() => a.playlists_add(target.path, paths).then(() => plsLoadList()));
   } else {
     const label = libraryContextLabel();
     const name = label.title && label.kind !== "songs" ? label.title : "New Playlist";
-    plsQueue(() => a.playlists_create(name, paths).then(done));
+    plsOpenPicker(paths, name);
   }
 }
+
+/* ---- where a new playlist goes ----
+   A folder picker that only ever shows the library folders and what is
+   inside them, since a playlist saved anywhere else would never appear
+   on this tab. Folders can be made from it as well. */
+
+const PLS_FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+let plsPick = null;         // {folder, paths, making} while the picker is open
+
+function plsPickOpen() {
+  return !$("plspick").classList.contains("hidden");
+}
+
+function plsOpenPicker(paths, name) {
+  const a = api();
+  if (!a) return;
+  plsHideMenu();
+  plsPick = { folder: "", paths: paths || [], making: false };
+  $("plspick-title").textContent = plsPick.paths.length
+    ? `New playlist from ${fmtCount(plsPick.paths.length, "track", "tracks")}`
+    : "New playlist";
+  $("plspick-name").value = name || "New Playlist";
+  $("plspick-err").textContent = "";
+  $("plspick-crumbs").innerHTML = "";
+  $("plspick-list").innerHTML = "";
+  $("plspick").classList.remove("hidden");
+  $("plspick-name").focus();
+  $("plspick-name").select();
+  a.playlists_default_folder().then((f) => plsPickGo(f || "")).catch(() => plsPickGo(""));
+}
+
+function plsClosePicker() {
+  plsPick = null;
+  $("plspick").classList.add("hidden");
+}
+
+function plsPickGo(path) {
+  const a = api();
+  if (!a || !plsPick) return;
+  a.playlists_browse(path).then((r) => {
+    if (!plsPick || !r) return;
+    if (r.error) { $("plspick-err").textContent = r.error; return; }
+    plsPick.folder = r.path || "";
+    plsPick.making = false;
+    $("plspick-err").textContent = "";
+    plsPickRender(r);
+  }).catch(() => {});
+}
+
+function plsPickRender(r) {
+  const crumbs = [`<span class="plspick-crumb${r.path ? "" : " here"}" data-path="">Library folders</span>`];
+  (r.crumbs || []).forEach((c, i) => {
+    const here = i === r.crumbs.length - 1;
+    crumbs.push('<span class="plspick-sep">&rsaquo;</span>');
+    crumbs.push(`<span class="plspick-crumb${here ? " here" : ""}" data-path="${esc(c.path)}" title="${esc(c.path)}">${esc(c.name)}</span>`);
+  });
+  $("plspick-crumbs").innerHTML = crumbs.join("");
+  const rows = (r.folders || []).map((f) =>
+    `<div class="plspick-row folder" data-path="${esc(f.path)}" title="${esc(f.path)}">${PLS_FOLDER_ICON}<span>${esc(f.name)}</span></div>`);
+  (r.playlists || []).forEach((n) =>
+    rows.push(`<div class="plspick-row file">${PLS_ICON}<span>${esc(n)}</span></div>`));
+  if (!rows.length) {
+    rows.push(`<div class="plspick-empty">${r.path ? "No folders in here." : "No library folders yet."}</div>`);
+  }
+  $("plspick-list").innerHTML = rows.join("");
+  $("plspick-list").scrollTop = 0;
+  // A playlist goes inside a library folder, never beside the list of them.
+  $("plspick-ok").disabled = !r.path;
+  $("plspick-newfolder").disabled = !r.path;
+}
+
+function plsPickNewFolder() {
+  if (!plsPick || !plsPick.folder || plsPick.making) return;
+  plsPick.making = true;
+  const row = document.createElement("div");
+  row.className = "plspick-row";
+  row.innerHTML = `${PLS_FOLDER_ICON}<input class="plspick-newname" type="text" spellcheck="false" value="New Folder">`;
+  const list = $("plspick-list");
+  const empty = list.querySelector(".plspick-empty");
+  if (empty) empty.remove();
+  list.insertBefore(row, list.firstChild);
+  list.scrollTop = 0;
+  const box = row.querySelector("input");
+  box.focus();
+  box.select();
+  let settled = false;
+  const finish = (make) => {
+    if (settled) return;
+    settled = true;
+    const name = box.value.trim();
+    if (!make || !name || !plsPick) {
+      row.remove();
+      if (plsPick) plsPick.making = false;
+      return;
+    }
+    const a = api();
+    a.playlists_make_folder(plsPick.folder, name).then((r) => {
+      if (!plsPick) return;
+      if (!r || r.error) {
+        row.remove();
+        plsPick.making = false;
+        $("plspick-err").textContent = (r && r.error) || "Could not make the folder";
+        return;
+      }
+      plsPickGo(r.path);        // straight into the new folder
+    }).catch(() => {});
+  };
+  box.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  });
+  box.addEventListener("blur", () => finish(true));
+}
+
+function plsPickCreate() {
+  const a = api();
+  if (!a || !plsPick || !plsPick.folder) return;
+  const name = $("plspick-name").value.trim();
+  if (!name) { $("plspick-err").textContent = "Give the playlist a name"; $("plspick-name").focus(); return; }
+  const pick = plsPick;
+  plsQueue(() => a.playlists_create(name, pick.paths, pick.folder).then((r) => {
+    if (plsPick !== pick) return;
+    if (!r || r.error) {
+      $("plspick-err").textContent = (r && r.error) || "Could not create the playlist";
+      return;
+    }
+    plsClosePicker();
+    plsLoadList();
+    // Made from the Playlists tab itself: open it to start filling it.
+    if (plsOnTab()) plsOpen(r.path);
+  }));
+}
+
+$("plspick-list").addEventListener("click", (e) => {
+  const row = e.target.closest(".plspick-row.folder");
+  if (row) plsPickGo(row.dataset.path);
+});
+$("plspick-crumbs").addEventListener("click", (e) => {
+  const c = e.target.closest(".plspick-crumb");
+  if (c) plsPickGo(c.dataset.path);
+});
+$("plspick-newfolder").addEventListener("click", plsPickNewFolder);
+$("plspick-ok").addEventListener("click", plsPickCreate);
+$("plspick-cancel").addEventListener("click", plsClosePicker);
+$("plspick").addEventListener("mousedown", (e) => {
+  if (e.target === $("plspick")) plsClosePicker();   // a click outside the box
+});
+$("plspick-name").addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Enter") { e.preventDefault(); plsPickCreate(); }
+  else if (e.key === "Escape") { e.preventDefault(); plsClosePicker(); }
+});
 
 /* ---- the small menu (Sort, Add to saved playlist) ---- */
 

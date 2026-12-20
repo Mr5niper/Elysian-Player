@@ -1124,3 +1124,62 @@ body.resizing .lib-expand-connector {
   box-shadow: 0 10px 30px rgba(0,0,0,0.45);
 }
 #plsmenu.hidden { display: none; }
+
+/* The folder picker for a new playlist. In-app rather than the Windows
+   Save dialog, which cannot be kept to the library folders. */
+#plspick {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center;
+}
+#plspick.hidden { display: none; }
+#plspick-box {
+  width: min(560px, calc(100vw - 60px));
+  height: min(520px, calc(100vh - 80px));
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--panel-2);
+  border: 1px solid rgba(255,255,255,0.09); border-radius: 10px;
+  padding: 18px 20px 16px;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+}
+#plspick-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.plspick-label { font-size: 11px; color: var(--muted); margin-top: 4px; }
+#plspick-name, .plspick-newname {
+  background: rgba(0,0,0,0.28); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 10px; color: var(--text);
+  font-size: 12.5px; font-family: inherit; outline: none; user-select: text;
+}
+#plspick-name:focus, .plspick-newname:focus { border-color: var(--accent); }
+#plspick-crumbs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  font-size: 12px; min-height: 24px;
+}
+.plspick-crumb {
+  padding: 3px 6px; border-radius: 5px; color: var(--muted);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plspick-crumb:hover { background: rgba(255,255,255,0.08); color: var(--text); }
+.plspick-crumb.here { color: var(--accent-hi); }
+.plspick-sep { color: var(--muted); font-size: 11px; }
+#plspick-list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  background: rgba(0,0,0,0.2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px;
+}
+#plspick-list::-webkit-scrollbar { width: 9px; }
+#plspick-list::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 5px; }
+.plspick-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 6px; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plspick-row svg { width: 15px; height: 15px; flex-shrink: 0; stroke: var(--accent); }
+.plspick-row.folder:hover { background: rgba(255,255,255,0.07); }
+.plspick-row.file { color: var(--muted); }
+.plspick-row.file svg { stroke: var(--muted); }
+.plspick-row .plspick-newname { flex: 1; padding: 4px 8px; }
+.plspick-empty { color: var(--muted); font-size: 12px; padding: 8px; }
+#plspick-err { color: var(--accent-hi); font-size: 11.5px; min-height: 15px; }
+#plspick-buttons { display: flex; gap: 8px; align-items: center; }
+#plspick-buttons .spacer { flex: 1; }
+#plspick-buttons .tbtn { min-width: 72px; }
