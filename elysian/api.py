@@ -303,7 +303,9 @@ class Api:
                         log.exception("queued command failed")
             try:
                 self._drain_scanner()
+                self._take_gapless_switches()
                 self._advance_if_finished()
+                self._queue_next_for_gapless()
                 with self._lock:
                     track = self._playlist.by_id(self._current_id)
                 self._ensure_art(track)
@@ -502,8 +504,8 @@ class Api:
             # track.length (from tags, corrected at scan time for a VBR
             # file with no Xing/VBRI header - see scanner.py's
             # read_metadata) is preferred over the engine's own duration
-            # property here: just_playback/miniaudio uses a similar fast
-            # estimate internally and is wrong for exactly the same
+            # property here: miniaudio uses a similar fast estimate
+            # internally and is wrong for exactly the same
             # files, confirmed directly against a real one (reported
             # roughly six and a half times too long, the same failure
             # mode as the tag reader, not merely a rounding difference).
@@ -1092,6 +1094,12 @@ class Api:
         except PlaybackError as exc:
             self._set_status(f"Cannot play {os.path.basename(track.path)}: {exc}")
             return False
+        self._became_current(int(track_id), track)
+        return True
+
+    def _became_current(self, track_id: int, track) -> None:
+        """Bookkeeping for a track that is now the one playing, whether it
+        was started directly or took over gaplessly from the last one."""
         self._current_id = int(track_id)
         self._scan_one(self._current_id)
         if not track.scanned or not track.length:
@@ -1107,7 +1115,6 @@ class Api:
             self._history.append(self._current_id)
             del self._history[:-200]
         self._bump()
-        return True
 
     def _do_toggle_play(self) -> None:
         if not len(self._playlist):
@@ -1233,6 +1240,68 @@ class Api:
         if self._current_id >= 0 and self._engine.finished():
             self._engine.stop()
             self._do_next_track(auto=True)
+
+    def _peek_next_id(self) -> int | None:
+        """What _next_id(auto=True) would pick, without drawing it.
+
+        For shuffle that is the end of the bag (where _next_id pops from);
+        once the bag is empty the next pick needs a fresh shuffle, so
+        nothing is queued and that one change of track has a normal gap.
+        """
+        if self._repeat == "one":
+            return self._current_id
+        if self._shuffle:
+            for candidate in reversed(self._shuffle_bag):
+                if self._playlist.index_of(candidate) >= 0:
+                    return candidate
+            return None
+        index = self._playlist.index_of(self._current_id)
+        if index < 0:
+            return None
+        if index + 1 < len(self._playlist):
+            return self._playlist.id_at(index + 1)
+        if self._repeat == "all" and len(self._playlist):
+            return self._playlist.id_at(0)
+        return None
+
+    def _queue_next_for_gapless(self) -> None:
+        """Keep the engine's read-ahead pointed at whatever plays next.
+
+        Runs every worker pass, so reordering, shuffle and repeat changes
+        are picked up straight away; the engine ignores a repeat of what it
+        already has. It starts reading as soon as a track starts, so even a
+        slow share has the whole track to get the next one in.
+        """
+        if self._current_id < 0 or not self._engine.active:
+            self._engine.set_next(None)
+            return
+        if self._engine.switch_pending():
+            # The engine has already moved on; until that is heard and
+            # picked up, _current_id still names the track before, so
+            # peeking now would queue the track that just started.
+            return
+        nxt = self._peek_next_id()
+        track = self._playlist.by_id(nxt) if nxt is not None else None
+        if track is None:
+            self._engine.set_next(None)
+            return
+        self._engine.set_next(track.path, int(nxt))
+
+    def _take_gapless_switches(self) -> None:
+        """Catch up with tracks the engine moved on to by itself."""
+        for token in self._engine.pop_switches():
+            track = self._playlist.by_id(token) if token is not None else None
+            if track is None:
+                continue
+            # The same state change _do_next_track(auto=True) makes, minus
+            # starting the audio, which is already playing.
+            self._resume_id = -1
+            self._resume_at = 0.0
+            if self._shuffle and token != self._current_id:
+                while self._shuffle_bag:
+                    if self._shuffle_bag.pop() == token:
+                        break
+            self._became_current(token, track)
 
     def _next_id(self, auto: bool) -> int | None:
         if self._shuffle:
@@ -2710,21 +2779,13 @@ class Api:
                     # there was no file loaded into it at all: duration
                     # read 0 (nothing to report), position read 0
                     # (regardless of what was actually saved), and seeking
-                    # silently did nothing - confirmed directly against the
-                    # backend, not assumed: seek() on a stream that was
-                    # only ever load_file()'d, never played, does not raise
-                    # anything, it just does not move curr_pos either,
-                    # matching the guard already in PlaybackEngine.seek()
-                    # rather than fighting it. play() -> seek() -> pause()
-                    # in immediate succession (confirmed under 15ms) is
-                    # what actually starting the audio device and then
-                    # instantly pausing it looks like from the outside -
-                    # a track correctly shown paused at its saved position,
-                    # exactly as if Play had already been pressed once and
-                    # then paused again, without ever audibly starting.
+                    # silently did nothing. Loading it paused at the saved
+                    # position shows the track exactly as if Play had been
+                    # pressed once and then paused, without the audio
+                    # device ever starting.
                     try:
-                        self._engine.play(track.path, self._resume_at)
-                        self._engine.pause()
+                        self._engine.play(track.path, self._resume_at,
+                                          paused=True)
                     except PlaybackError:
                         log.warning("could not preload %s to resume",
                                    track.path, exc_info=True)
@@ -2827,7 +2888,7 @@ class Api:
             log.exception("could not apply the last tag results")
         self._save_session()
         self._scanner.shutdown()
-        self._engine.stop()
+        self._engine.close()
 
     def _flush_persisted(self) -> None:
         """Apply queued changes the worker never got to.
