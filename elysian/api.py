@@ -968,7 +968,9 @@ class Api:
             self._post("status", "Playlist is empty")
             return False
         result = self._file_dialog(
-            webview.SAVE_DIALOG, save_filename="playlist.m3u")
+            webview.SAVE_DIALOG, save_filename="playlist.m3u",
+            file_types=("M3U playlist (*.m3u)", "M3U8 playlist (*.m3u8)",
+                        "All files (*.*)"))
         if not result:
             return False
         path = result if isinstance(result, str) else result[0]
